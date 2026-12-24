@@ -11,17 +11,21 @@ export interface Delivery {
   status: DeliveryStatus;
   sentAt: string | null;
   createdAt: string;
+  // the video room the transcript comes from, kept so an admin retry can find it again
+  providerRoomId: string | null;
 }
 
 export interface CreateDeliveryInput {
   userId: string;
   referenceType: ReferenceType;
   referenceId: string;
+  providerRoomId?: string;
 }
 
 export interface DeliveriesRepository {
   // idempotent -- returns the existing row if (userId, referenceType, referenceId) already has
-  // one, per the "only one ai_notes_delivery row per user per session" rule
+  // one, per the "only one ai_notes_delivery row per user per session" rule. A room id passed
+  // later fills in one the row doesn't have yet.
   findOrCreate(input: CreateDeliveryInput): Promise<Delivery>;
   getById(id: string): Promise<Delivery | null>;
   listByUser(userId: string): Promise<Delivery[]>;
@@ -44,7 +48,11 @@ export class InMemoryDeliveriesRepository implements DeliveriesRepository {
   async findOrCreate(input: CreateDeliveryInput): Promise<Delivery> {
     const key = this.key(input.userId, input.referenceType, input.referenceId);
     const existingId = this.byKey.get(key);
-    if (existingId) return this.deliveries.get(existingId)!;
+    if (existingId) {
+      const existing = this.deliveries.get(existingId)!;
+      if (!existing.providerRoomId && input.providerRoomId) existing.providerRoomId = input.providerRoomId;
+      return existing;
+    }
 
     const delivery: Delivery = {
       id: crypto.randomUUID(),
@@ -56,6 +64,7 @@ export class InMemoryDeliveriesRepository implements DeliveriesRepository {
       status: "pending",
       sentAt: null,
       createdAt: new Date().toISOString(),
+      providerRoomId: input.providerRoomId ?? null,
     };
     this.deliveries.set(delivery.id, delivery);
     this.byKey.set(key, delivery.id);

@@ -17,6 +17,7 @@ interface DeliveryRow {
   status: DeliveryStatus;
   sent_at: string | null;
   created_at: string;
+  provider_room_id: string | null;
 }
 
 function toDelivery(row: DeliveryRow): Delivery {
@@ -30,6 +31,7 @@ function toDelivery(row: DeliveryRow): Delivery {
     status: row.status,
     sentAt: row.sent_at,
     createdAt: row.created_at,
+    providerRoomId: row.provider_room_id ?? null,
   };
 }
 
@@ -42,17 +44,19 @@ export class PostgresDeliveriesRepository implements DeliveriesRepository {
     // (a session's trigger firing more than once), same idempotency shape as the retry logic
     // elsewhere in this org
     const inserted = await this.pool.query<DeliveryRow>(
-      `INSERT INTO ai_notes_deliveries (user_id, reference_type, reference_id)
-       VALUES ($1, $2, $3)
+      `INSERT INTO ai_notes_deliveries (user_id, reference_type, reference_id, provider_room_id)
+       VALUES ($1, $2, $3, $4)
        ON CONFLICT (user_id, reference_type, reference_id) DO NOTHING
        RETURNING *`,
-      [input.userId, input.referenceType, input.referenceId],
+      [input.userId, input.referenceType, input.referenceId, input.providerRoomId ?? null],
     );
     if (inserted.rows[0]) return toDelivery(inserted.rows[0]);
 
+    // the row exists already: fill in the room id if it arrived only now
     const { rows } = await this.pool.query<DeliveryRow>(
-      `SELECT * FROM ai_notes_deliveries WHERE user_id = $1 AND reference_type = $2 AND reference_id = $3`,
-      [input.userId, input.referenceType, input.referenceId],
+      `UPDATE ai_notes_deliveries SET provider_room_id = COALESCE(provider_room_id, $4)
+       WHERE user_id = $1 AND reference_type = $2 AND reference_id = $3 RETURNING *`,
+      [input.userId, input.referenceType, input.referenceId, input.providerRoomId ?? null],
     );
     return toDelivery(rows[0]);
   }
