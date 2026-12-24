@@ -64,8 +64,10 @@ Admin (`X-User-Role: admin`):
 ## Environment variables
 
 See `.env.example`. Notable ones:
-- `OPENROUTER_API_KEY`, `AI_NOTES_LLM_MODEL` (default `anthropic/claude-3.5-haiku` -- fast/cheap,
-  fine for a summarize-and-structure task, a real OpenRouter model slug as of writing).
+- `LLM_API_URL`, `LLM_API_KEY`, `AI_NOTES_LLM_MODEL`: any OpenAI-compatible chat endpoint
+  (default OpenRouter with `anthropic/claude-3.5-haiku`; `OPENROUTER_API_KEY` still works).
+  `AI_NOTES_LLM_MAX_TOKENS` (default 4096) and optional `AI_NOTES_LLM_REASONING_EFFORT` matter
+  for reasoning models such as Cloudflare's `@cf/openai/gpt-oss-20b`.
 - `DAILY_API_KEY` -- for the transcript provider.
 - `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` -- for the "your AI notes are ready" email.
 - `REDIS_HOST`/`REDIS_PORT`/`REDIS_AUTH_TOKEN`/`REDIS_TLS` -- same ElastiCache cluster
