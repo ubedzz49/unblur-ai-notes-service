@@ -8,6 +8,8 @@ export interface EnabledUser {
 // trip for a session's whole participant list instead of N sequential per-user calls
 export interface UserClient {
   getEnabledUsers(userIds: string[]): Promise<EnabledUser[]>;
+  // display names of any users, setting on or off: transcripts label each speaker with one
+  getNames(userIds: string[]): Promise<Map<string, string>>;
 }
 
 const REQUEST_TIMEOUT_MS = 2000;
@@ -29,6 +31,16 @@ export class HttpUserClient implements UserClient {
   }
 
   async getEnabledUsers(userIds: string[]): Promise<EnabledUser[]> {
+    return (await this.fetchBulk(userIds))
+      .filter((u) => u.aiNotesAndTranscriptsEnabled)
+      .map((u) => ({ id: u.id, email: u.email, name: u.name }));
+  }
+
+  async getNames(userIds: string[]): Promise<Map<string, string>> {
+    return new Map((await this.fetchBulk(userIds)).map((u) => [u.id, u.name]));
+  }
+
+  private async fetchBulk(userIds: string[]): Promise<BulkUserResponse[]> {
     if (userIds.length === 0) return [];
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -47,9 +59,7 @@ export class HttpUserClient implements UserClient {
         throw new Error(`user service returned ${res.status} fetching bulk profiles`);
       }
       const body = (await res.json()) as { users: BulkUserResponse[] };
-      return body.users
-        .filter((u) => u.aiNotesAndTranscriptsEnabled)
-        .map((u) => ({ id: u.id, email: u.email, name: u.name }));
+      return body.users;
     } finally {
       clearTimeout(timeout);
     }
@@ -69,5 +79,10 @@ export class FakeUserClient implements UserClient {
       .map((id) => this.users.get(id))
       .filter((u): u is BulkUserResponse => !!u && u.aiNotesAndTranscriptsEnabled)
       .map((u) => ({ id: u.id, email: u.email, name: u.name }));
+  }
+
+  async getNames(userIds: string[]): Promise<Map<string, string>> {
+    const found = userIds.map((id) => this.users.get(id)).filter((u): u is BulkUserResponse => !!u);
+    return new Map(found.map((u) => [u.id, u.name]));
   }
 }

@@ -3,7 +3,8 @@ import { buildDbPool } from "./db/pool.js";
 import { runMigrations } from "./db/migrate.js";
 import { PostgresDeliveriesRepository } from "./deliveries/postgres-repository.js";
 import { HttpUserClient } from "./users/client.js";
-import { DailyTranscriptProvider } from "./transcripts/provider.js";
+import { DailyTranscriptProvider, TranscriptProvider } from "./transcripts/provider.js";
+import { CloudflareWhisper, RecordedAudioTranscriptProvider, S3AudioStore } from "./transcripts/recorded-audio.js";
 import { OpenAICompatibleLlmClient } from "./llm/client.js";
 import { createEmailSender } from "./email/brevo-sender.js";
 import { HttpNotificationClient } from "./notifications/client.js";
@@ -20,6 +21,24 @@ const webAppBaseUrl = process.env.WEB_APP_BASE_URL ?? "";
 if (!process.env.INTERNAL_SERVICE_TOKEN) {
   logger.fatal("INTERNAL_SERVICE_TOKEN is not set, refusing to start");
   process.exit(1);
+}
+
+// "daily" (Daily's own transcripts) or "recordings": per-person audio files that LiveKit's
+// Egress writes to the recordings bucket, transcribed with Cloudflare's Whisper
+function buildTranscriptProvider(userClient: HttpUserClient): TranscriptProvider {
+  const name = (process.env.TRANSCRIPT_PROVIDER || "daily").toLowerCase();
+  if (name === "daily") return new DailyTranscriptProvider();
+  if (name !== "recordings") {
+    logger.fatal({ name }, "TRANSCRIPT_PROVIDER must be daily or recordings, refusing to start");
+    process.exit(1);
+  }
+  const bucket = process.env.RECORDINGS_BUCKET;
+  if (!bucket) {
+    logger.fatal("RECORDINGS_BUCKET is not set, refusing to start");
+    process.exit(1);
+  }
+  const store = new S3AudioStore({ bucket, endpoint: process.env.RECORDINGS_S3_ENDPOINT || undefined });
+  return new RecordedAudioTranscriptProvider(store, new CloudflareWhisper(), (ids) => userClient.getNames(ids));
 }
 
 const dbPool = buildDbPool();
@@ -41,7 +60,7 @@ runMigrations(dbPool)
     // for what's a modest job volume (one job per enabled participant per session)
     startWorker(deliveryQueue, {
       deliveriesRepository,
-      transcriptProvider: new DailyTranscriptProvider(),
+      transcriptProvider: buildTranscriptProvider(new HttpUserClient()),
       llmClient: new OpenAICompatibleLlmClient(),
       emailSender: createEmailSender(),
       notificationClient: new HttpNotificationClient(),
