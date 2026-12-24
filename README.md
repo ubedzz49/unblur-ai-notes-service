@@ -67,7 +67,7 @@ See `.env.example`. Notable ones:
 - `OPENROUTER_API_KEY`, `AI_NOTES_LLM_MODEL` (default `anthropic/claude-3.5-haiku` -- fast/cheap,
   fine for a summarize-and-structure task, a real OpenRouter model slug as of writing).
 - `DAILY_API_KEY` -- for the transcript provider.
-- `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` -- for the "your AI notes are ready" email.
+- `EMAIL_PROVIDER` (`brevo` or `sendgrid`), `BREVO_API_KEY`, `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME` for the "your AI notes are ready" email. `SENDGRID_API_KEY`/`SENDGRID_FROM_EMAIL` are only needed when the provider is SendGrid.
 - `REDIS_HOST`/`REDIS_PORT`/`REDIS_AUTH_TOKEN`/`REDIS_TLS` -- same ElastiCache cluster
   doubt-service uses, new queue name (`ai-notes-delivery`).
 - `USER_SERVICE_URL`, `NOTIFICATION_SERVICE_URL` -- other services this one calls.
