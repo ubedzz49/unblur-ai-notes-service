@@ -7,38 +7,63 @@ export interface LlmClient {
   generateNotes(rawTranscript: string): Promise<GeneratedNotes>;
 }
 
-const OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
-// claude-3.5-haiku -- fast/cheap, good enough for a summarize-and-structure task like this
-// (not a reasoning-heavy job), and a real, currently-listed OpenRouter model slug as of writing.
-// overridable via AI_NOTES_LLM_MODEL without a code change if a better price/quality tradeoff
-// shows up later.
-const DEFAULT_MODEL = "anthropic/claude-3.5-haiku";
+// Any OpenAI-compatible /chat/completions endpoint works (OpenRouter, Cloudflare Workers AI,
+// OpenAI itself). Which one is used is config only, set via LLM_API_URL / LLM_API_KEY /
+// AI_NOTES_LLM_MODEL, so switching providers never needs a code change.
+export const DEFAULT_LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
+// claude-3.5-haiku on OpenRouter -- fast/cheap, good enough for a summarize-and-structure task
+export const DEFAULT_MODEL = "anthropic/claude-3.5-haiku";
+// reasoning models spend part of this on thinking before the answer, and some providers
+// default to a very small cap, which cuts the JSON off half-way -- so always send one
+export const DEFAULT_MAX_TOKENS = 4096;
+
+export interface LlmConfig {
+  url: string;
+  apiKey: string;
+  model: string;
+  maxTokens: number;
+  reasoningEffort?: string;
+}
+
+export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig {
+  // OPENROUTER_API_KEY is still accepted so existing deployments keep working unchanged
+  const apiKey = env.LLM_API_KEY || env.OPENROUTER_API_KEY;
+  if (!apiKey) throw new Error("LLM_API_KEY is not set");
+  const maxTokens = Number(env.AI_NOTES_LLM_MAX_TOKENS || DEFAULT_MAX_TOKENS);
+  if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
+    throw new Error("AI_NOTES_LLM_MAX_TOKENS must be a positive whole number");
+  }
+  return {
+    url: env.LLM_API_URL || DEFAULT_LLM_URL,
+    apiKey,
+    model: env.AI_NOTES_LLM_MODEL || DEFAULT_MODEL,
+    maxTokens,
+    reasoningEffort: env.AI_NOTES_LLM_REASONING_EFFORT || undefined,
+  };
+}
 
 const SYSTEM_PROMPT = `You clean up raw session transcripts and produce structured notes for Unblur, a peer doubt-resolution platform. Given a raw transcript, respond with a JSON object with exactly two keys:
 "cleanedTranscript": the transcript with filler words, false starts, and speaker-label noise cleaned up, but no content removed or invented.
 "notesText": structured notes as plain text with these sections: Summary, Key Points, Action Items, Definitions/Formulas (if any topic-specific terms came up). Use short bullet lines under each heading.
 Never invent facts not present in the transcript. Respond with only the JSON object, no other text.`;
 
-export class OpenRouterLlmClient implements LlmClient {
-  private apiKey: string;
-  private model: string;
-
-  constructor() {
-    const apiKey = process.env.OPENROUTER_API_KEY;
-    if (!apiKey) throw new Error("OPENROUTER_API_KEY is not set");
-    this.apiKey = apiKey;
-    this.model = process.env.AI_NOTES_LLM_MODEL ?? DEFAULT_MODEL;
-  }
+export class OpenAICompatibleLlmClient implements LlmClient {
+  constructor(
+    private readonly config: LlmConfig = llmConfigFromEnv(),
+    private readonly fetchFn: typeof fetch = fetch,
+  ) {}
 
   async generateNotes(rawTranscript: string): Promise<GeneratedNotes> {
-    const res = await fetch(OPENROUTER_CHAT_URL, {
+    const res = await this.fetchFn(this.config.url, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${this.apiKey}`,
+        Authorization: `Bearer ${this.config.apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: this.model,
+        model: this.config.model,
+        max_tokens: this.config.maxTokens,
+        ...(this.config.reasoningEffort ? { reasoning_effort: this.config.reasoningEffort } : {}),
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
           { role: "user", content: rawTranscript },
@@ -48,19 +73,27 @@ export class OpenRouterLlmClient implements LlmClient {
 
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      throw new Error(`openrouter chat completion failed: ${res.status} ${body}`);
+      throw new Error(`llm chat completion failed: ${res.status} ${body.slice(0, 300)}`);
     }
 
-    const data = (await res.json()) as { choices: { message: { content: string } }[] };
-    const content = data.choices[0]?.message?.content;
+    const data = (await res.json()) as {
+      choices?: { message?: { content?: string | null }; finish_reason?: string }[];
+    };
+    const choice = data.choices?.[0];
+    const content = choice?.message?.content;
     if (!content) {
-      throw new Error("openrouter response had no message content");
+      // an empty answer with finish_reason "length" means the token cap ran out mid-thought
+      const hint = choice?.finish_reason === "length" ? " (hit the token limit, raise AI_NOTES_LLM_MAX_TOKENS)" : "";
+      throw new Error(`llm response had no message content${hint}`);
     }
 
     // the prompt asks for JSON-only, but models sometimes wrap it in a code fence anyway --
     // strip that before parsing rather than failing the whole delivery on a formatting quirk
     const jsonText = content.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
-    const parsed = JSON.parse(jsonText) as { cleanedTranscript: string; notesText: string };
+    const parsed = JSON.parse(jsonText) as { cleanedTranscript?: unknown; notesText?: unknown };
+    if (typeof parsed.cleanedTranscript !== "string" || typeof parsed.notesText !== "string") {
+      throw new Error("llm response JSON is missing cleanedTranscript or notesText");
+    }
     return { cleanedTranscript: parsed.cleanedTranscript, notesText: parsed.notesText };
   }
 }
@@ -82,6 +115,6 @@ export class FakeLlmClient implements LlmClient {
 // rather than crashing
 export class ThrowingLlmClient implements LlmClient {
   async generateNotes(): Promise<GeneratedNotes> {
-    throw new Error("openrouter unreachable");
+    throw new Error("llm provider unreachable");
   }
 }
