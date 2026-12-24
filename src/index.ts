@@ -5,7 +5,7 @@ import { PostgresDeliveriesRepository } from "./deliveries/postgres-repository.j
 import { HttpUserClient } from "./users/client.js";
 import { DailyTranscriptProvider } from "./transcripts/provider.js";
 import { OpenAICompatibleLlmClient } from "./llm/client.js";
-import { SendgridEmailSender } from "./email/sendgrid-sender.js";
+import { createEmailSender } from "./email/brevo-sender.js";
 import { HttpNotificationClient } from "./notifications/client.js";
 import { buildDeliveryQueue } from "./queue/delivery-queue.js";
 import { startWorker } from "./worker.js";
@@ -43,7 +43,7 @@ runMigrations(dbPool)
       deliveriesRepository,
       transcriptProvider: new DailyTranscriptProvider(),
       llmClient: new OpenAICompatibleLlmClient(),
-      emailSender: new SendgridEmailSender(),
+      emailSender: createEmailSender(),
       notificationClient: new HttpNotificationClient(),
       userClient: new HttpUserClient(),
       webAppBaseUrl,

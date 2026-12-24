@@ -69,7 +69,7 @@ See `.env.example`. Notable ones:
   `AI_NOTES_LLM_MAX_TOKENS` (default 4096) and optional `AI_NOTES_LLM_REASONING_EFFORT` matter
   for reasoning models such as Cloudflare's `@cf/openai/gpt-oss-20b`.
 - `DAILY_API_KEY` -- for the transcript provider.
-- `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` -- for the "your AI notes are ready" email.
+- `EMAIL_PROVIDER` (`brevo` or `sendgrid`), `BREVO_API_KEY`, `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME` for the "your AI notes are ready" email. `SENDGRID_API_KEY`/`SENDGRID_FROM_EMAIL` are only needed when the provider is SendGrid.
 - `REDIS_HOST`/`REDIS_PORT`/`REDIS_AUTH_TOKEN`/`REDIS_TLS` -- same ElastiCache cluster
   doubt-service uses, new queue name (`ai-notes-delivery`).
 - `USER_SERVICE_URL`, `NOTIFICATION_SERVICE_URL` -- other services this one calls.
