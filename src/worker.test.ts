@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import Queue from "bull";
-import { processDeliveryJob, WorkerDeps } from "./worker.js";
+import { processDeliveryJob, TranscriptNotReadyError, WorkerDeps } from "./worker.js";
 import { InMemoryDeliveriesRepository } from "./deliveries/repository.js";
 import { FakeTranscriptProvider } from "./transcripts/provider.js";
 import { FakeLlmClient, ThrowingLlmClient } from "./llm/client.js";
@@ -109,5 +109,53 @@ describe("processDeliveryJob -- graceful failure", () => {
   it("does nothing (no throw) when the delivery row no longer exists", async () => {
     const { deps } = await setup();
     await expect(processDeliveryJob(fakeJob("does-not-exist", ROOM_NAME), deps)).resolves.toBeUndefined();
+  });
+});
+
+describe("processDeliveryJob -- recording not uploaded yet", () => {
+  function retryingJob(deliveryId: string, attemptsMade: number, providerRoomId?: string) {
+    return {
+      data: { deliveryId, providerRoomId },
+      attemptsMade,
+      opts: { attempts: 3 },
+    } as unknown as Queue.Job<{ deliveryId: string; providerRoomId?: string }>;
+  }
+
+  it("asks the queue to try again while it has retries left", async () => {
+    const { deliveriesRepository, delivery, deps } = await setup();
+    await expect(processDeliveryJob(retryingJob(delivery.id, 0, "room-with-nothing-yet"), deps)).rejects.toBeInstanceOf(
+      TranscriptNotReadyError,
+    );
+    expect((await deliveriesRepository.getById(delivery.id))?.status).toBe("pending");
+  });
+
+  it("marks the delivery failed on the last try", async () => {
+    const { deliveriesRepository, delivery, deps } = await setup();
+    await processDeliveryJob(retryingJob(delivery.id, 2, "room-with-nothing-yet"), deps);
+    expect((await deliveriesRepository.getById(delivery.id))?.status).toBe("failed");
+  });
+
+  it("falls back to the room saved on the delivery when the job has none (an admin retry)", async () => {
+    const { deliveriesRepository, deps } = await setup();
+    const delivery = await deliveriesRepository.findOrCreate({
+      userId: USER_ID,
+      referenceType: "booking",
+      referenceId: "33333333-3333-3333-3333-333333333333",
+      providerRoomId: ROOM_NAME,
+    });
+    await processDeliveryJob(fakeJob(delivery.id), deps);
+    expect((await deliveriesRepository.getById(delivery.id))?.status).toBe("sent");
+  });
+});
+
+describe("processDeliveryJob -- email provider down", () => {
+  it("still notifies in the app and marks the delivery sent", async () => {
+    const { deliveriesRepository, delivery, deps, notificationClient } = await setup();
+    deps.emailSender = { send: async () => Promise.reject(new Error("brevo send failed with status 401")) };
+
+    await processDeliveryJob(fakeJob(delivery.id, ROOM_NAME), deps);
+
+    expect((await deliveriesRepository.getById(delivery.id))?.status).toBe("sent");
+    expect(notificationClient.calls).toHaveLength(1);
   });
 });

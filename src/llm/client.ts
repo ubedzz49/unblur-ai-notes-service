@@ -43,7 +43,7 @@ export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfi
 }
 
 const SYSTEM_PROMPT = `You clean up raw session transcripts and produce structured notes for Unblur, a peer doubt-resolution platform. Given a raw transcript, respond with a JSON object with exactly two keys:
-"cleanedTranscript": the transcript with filler words, false starts, and speaker-label noise cleaned up, but no content removed or invented.
+"cleanedTranscript": the transcript with filler words and false starts cleaned up, but no content removed or invented. When lines start with a time and a speaker name, like "[02:15] Asha:", keep both on every line.
 "notesText": structured notes as plain text with these sections: Summary, Key Points, Action Items, Definitions/Formulas (if any topic-specific terms came up). Use short bullet lines under each heading.
 Never invent facts not present in the transcript. Respond with only the JSON object, no other text.`;
 
