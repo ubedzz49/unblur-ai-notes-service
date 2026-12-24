@@ -2,7 +2,7 @@ import Fastify, { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyReque
 import Queue from "bull";
 import { DeliveriesRepository, DeliveryStatus, InMemoryDeliveriesRepository, ReferenceType } from "./deliveries/repository.js";
 import { UserClient, FakeUserClient } from "./users/client.js";
-import { DeliveryJobData } from "./queue/delivery-queue.js";
+import { DELIVERY_JOB_OPTIONS, DeliveryJobData } from "./queue/delivery-queue.js";
 import { AuditLogClient, FakeAuditLogClient } from "./admin/audit-log-client.js";
 import { logger } from "./logger.js";
 
@@ -133,11 +133,12 @@ export function buildApp(
         userId: user.id,
         referenceType: referenceType as ReferenceType,
         referenceId,
+        providerRoomId,
       });
       deliveryIds.push(delivery.id);
 
       if (delivery.status === "pending" && deliveryQueue) {
-        await deliveryQueue.add({ deliveryId: delivery.id, providerRoomId });
+        await deliveryQueue.add({ deliveryId: delivery.id, providerRoomId }, DELIVERY_JOB_OPTIONS);
       }
     }
 
@@ -191,7 +192,7 @@ export function buildApp(
     }
 
     if (deliveryQueue) {
-      await deliveryQueue.add({ deliveryId: delivery.id });
+      await deliveryQueue.add({ deliveryId: delivery.id, providerRoomId: delivery.providerRoomId ?? undefined }, DELIVERY_JOB_OPTIONS);
     }
     await auditLogClient.record({
       adminUserId: (request.headers["x-user-id"] as string) ?? "unknown",

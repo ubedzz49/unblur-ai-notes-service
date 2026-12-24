@@ -19,18 +19,28 @@ export interface WorkerDeps {
   webAppBaseUrl: string;
 }
 
+// thrown when a session's recordings aren't in the bucket yet and the job still has retries
+// left; the queue then runs it again later (see DELIVERY_JOB_OPTIONS)
+export class TranscriptNotReadyError extends Error {}
+
+function hasRetriesLeft(job: Queue.Job<DeliveryJobData>): boolean {
+  const attempts = job.opts?.attempts ?? 1;
+  return (job.attemptsMade ?? 0) + 1 < attempts;
+}
+
 // processes one "generate and send" job for a single delivery row. every step is wrapped so a
 // failure anywhere marks the delivery failed and logs a warning rather than throwing -- a
 // crashed worker process would stall every other queued delivery behind it, and per
 // 12_implementation section 7 a failed generation/send is expected, retryable state, not a
 // crash-worthy bug
 export async function processDeliveryJob(job: Queue.Job<DeliveryJobData>, deps: WorkerDeps): Promise<void> {
-  const { deliveryId, providerRoomId } = job.data;
+  const { deliveryId } = job.data;
   const delivery = await deps.deliveriesRepository.getById(deliveryId);
   if (!delivery) {
     logger.warn({ deliveryId }, "ai-notes worker: delivery row not found, skipping");
     return;
   }
+  const providerRoomId = job.data.providerRoomId ?? delivery.providerRoomId ?? undefined;
 
   // Resolution/Seminar/GD services don't yet expose an endpoint to map a booking/seminar/gd id
   // to its Daily room name (that lookup is a separate follow-up task in those services' repos,
@@ -46,6 +56,9 @@ export async function processDeliveryJob(job: Queue.Job<DeliveryJobData>, deps: 
   let rawTranscript: string;
   try {
     const transcripts = await deps.transcriptProvider.listTranscripts(providerRoomId);
+    if (transcripts.length === 0 && hasRetriesLeft(job)) {
+      throw new TranscriptNotReadyError(`no recording yet for room ${providerRoomId}`);
+    }
     if (transcripts.length === 0) {
       logger.warn({ deliveryId, providerRoomId }, "ai-notes worker: no transcript available for room, marking failed");
       await deps.deliveriesRepository.markFailed(deliveryId);
@@ -53,6 +66,7 @@ export async function processDeliveryJob(job: Queue.Job<DeliveryJobData>, deps: 
     }
     rawTranscript = await deps.transcriptProvider.getTranscriptText(transcripts[0].transcriptId);
   } catch (err) {
+    if (err instanceof TranscriptNotReadyError) throw err;
     logger.warn({ deliveryId, providerRoomId, err }, "ai-notes worker: failed to fetch transcript");
     await deps.deliveriesRepository.markFailed(deliveryId);
     return;
@@ -80,8 +94,14 @@ export async function processDeliveryJob(job: Queue.Job<DeliveryJobData>, deps: 
     const enabledUsers = await deps.userClient.getEnabledUsers([generatedDelivery.userId]);
     const user = enabledUsers[0];
     if (user) {
-      const { subject, text } = buildAiNotesEmail(deliveryId, deps.webAppBaseUrl);
-      await deps.emailSender.send(user.email, subject, text);
+      // the email is a copy of what the app already shows: a failed send (no email provider
+      // set up yet, a bounced address) is logged, and the in-app notification still goes out
+      try {
+        const { subject, text } = buildAiNotesEmail(deliveryId, deps.webAppBaseUrl);
+        await deps.emailSender.send(user.email, subject, text);
+      } catch (err) {
+        logger.warn({ deliveryId, err }, "ai-notes worker: email failed, notes are still in the app");
+      }
     } else {
       // user may have turned the setting off between trigger and now -- notes still get stored,
       // just not emailed/notified
@@ -109,6 +129,8 @@ export function startWorker(queue: Queue.Queue<DeliveryJobData>, deps: WorkerDep
     try {
       await processDeliveryJob(job, deps);
     } catch (err) {
+      // the one error the queue should see: it schedules the next try
+      if (err instanceof TranscriptNotReadyError) throw err;
       logger.error({ deliveryId: job.data.deliveryId, err }, "ai-notes worker: unhandled error processing job");
     }
   });
