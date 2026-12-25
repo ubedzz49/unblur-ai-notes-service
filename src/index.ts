@@ -4,8 +4,16 @@ import { runMigrations } from "./db/migrate.js";
 import { PostgresDeliveriesRepository } from "./deliveries/postgres-repository.js";
 import { HttpUserClient } from "./users/client.js";
 import { DailyTranscriptProvider, TranscriptProvider } from "./transcripts/provider.js";
-import { CloudflareWhisper, RecordedAudioTranscriptProvider, S3AudioStore } from "./transcripts/recorded-audio.js";
-import { OpenAICompatibleLlmClient } from "./llm/client.js";
+import {
+  CloudflareWhisper,
+  FallbackSpeechToText,
+  OpenAICompatibleWhisper,
+  RecordedAudioTranscriptProvider,
+  S3AudioStore,
+  SpeechToText,
+} from "./transcripts/recorded-audio.js";
+import { FallbackLlmClient, LlmClient, OpenAICompatibleLlmClient, fallbackLlmConfigFromEnv } from "./llm/client.js";
+import { Fallback } from "./fallback/with-fallback.js";
 import { createEmailSender } from "./email/brevo-sender.js";
 import { HttpNotificationClient } from "./notifications/client.js";
 import { buildDeliveryQueue } from "./queue/delivery-queue.js";
@@ -38,7 +46,28 @@ function buildTranscriptProvider(userClient: HttpUserClient): TranscriptProvider
     process.exit(1);
   }
   const store = new S3AudioStore({ bucket, endpoint: process.env.RECORDINGS_S3_ENDPOINT || undefined });
-  return new RecordedAudioTranscriptProvider(store, new CloudflareWhisper(), (ids) => userClient.getNames(ids));
+  return new RecordedAudioTranscriptProvider(store, buildSpeechToText(), (ids) => userClient.getNames(ids));
+}
+
+const logFallback = (what: string) => (err: unknown) =>
+  logger.warn({ err: String(err).slice(0, 300) }, `${what} failed, using the fallback for a while`);
+
+// WHISPER_FALLBACK_URL / LLM_FALLBACK_API_URL add a second provider (e.g. local whisper.cpp and
+// Ollama) for when the main one fails, such as a free daily quota running out
+function buildSpeechToText(): SpeechToText {
+  const primary = new CloudflareWhisper();
+  const fallbackUrl = process.env.WHISPER_FALLBACK_URL;
+  return fallbackUrl
+    ? new FallbackSpeechToText(new Fallback<SpeechToText>(primary, new OpenAICompatibleWhisper(fallbackUrl), logFallback("whisper")))
+    : primary;
+}
+
+function buildLlmClient(): LlmClient {
+  const primary = new OpenAICompatibleLlmClient();
+  const fallbackConfig = fallbackLlmConfigFromEnv();
+  return fallbackConfig
+    ? new FallbackLlmClient(new Fallback<LlmClient>(primary, new OpenAICompatibleLlmClient(fallbackConfig), logFallback("llm")))
+    : primary;
 }
 
 const dbPool = buildDbPool();
@@ -61,7 +90,7 @@ runMigrations(dbPool)
     startWorker(deliveryQueue, {
       deliveriesRepository,
       transcriptProvider: buildTranscriptProvider(new HttpUserClient()),
-      llmClient: new OpenAICompatibleLlmClient(),
+      llmClient: buildLlmClient(),
       emailSender: createEmailSender(),
       notificationClient: new HttpNotificationClient(),
       userClient: new HttpUserClient(),
