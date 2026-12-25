@@ -243,6 +243,15 @@ describe("finding and unlocking clips", () => {
     expect(mine.json()[0]).toMatchObject({ id, role: "helper", unlockCount: 1 });
   });
 
+  it("shows the clip as unlocked straight after the payment page confirms it", async () => {
+    const t = setup();
+    const id = await sharedAndPublished(t);
+    const { paymentId } = (await t.app.inject({ method: "POST", url: `/clips/${id}/unlock`, headers: as(BUYER) })).json();
+    expect((await t.app.inject({ method: "GET", url: `/clips/${id}`, headers: as(BUYER) })).json().unlocked).toBe(false);
+    t.payments.complete(paymentId); // confirmed with payment-service, not through this service
+    expect((await t.app.inject({ method: "GET", url: `/clips/${id}`, headers: as(BUYER) })).json().unlocked).toBe(true);
+  });
+
   it("plays for both people in the session without paying", async () => {
     const t = setup();
     const id = await sharedAndPublished(t);
