@@ -27,6 +27,8 @@ import { SegmentPicker } from "./clips/segment.js";
 import { FfmpegClipCutter } from "./clips/cutter.js";
 import { CLIP_JOB_OPTIONS, buildClipQueue, startClipWorker } from "./clips/queue.js";
 import { ClipService } from "./clips/service.js";
+import { PostgresBoardRepository } from "./boards/repository.js";
+import { BoardService } from "./boards/service.js";
 
 const port = Number(process.env.PORT ?? 3010);
 const webAppBaseUrl = process.env.WEB_APP_BASE_URL ?? "";
@@ -89,13 +91,27 @@ const userClient = new HttpUserClient();
 const transcriptProvider = buildTranscriptProvider(userClient);
 const llmClient = buildLlmClient();
 
-// answer clips cut audio out of the recordings, so they only exist with the recordings provider
-function buildClips(): ClipService | undefined {
+const recordingRetentionMins = Number(process.env.RECORDING_RETENTION_MINS ?? 15);
+// how often whiteboard logs past the recording retention are deleted
+const BOARD_SWEEP_EVERY_MS = 5 * 60_000;
+
+// answer clips cut audio out of the recordings, so they (and the whiteboard log they replay)
+// only exist with the recordings provider
+function buildClips(): { clips?: ClipService; boards?: BoardService } {
   if (!recorded) {
     logger.warn("TRANSCRIPT_PROVIDER is not recordings, answer clips are off");
-    return undefined;
+    return {};
   }
   const clips = new PostgresClipRepository(dbPool);
+  const boards = new PostgresBoardRepository(dbPool);
+  const sessions = new HttpSessions();
+  // a board is kept as long as the recording it goes with
+  setInterval(() => {
+    boards
+      .sweep(recordingRetentionMins)
+      .then((n) => n > 0 && logger.info({ deleted: n }, "deleted whiteboard logs past retention"))
+      .catch((err) => logger.warn({ err: String(err).slice(0, 300) }, "whiteboard sweep failed"));
+  }, BOARD_SWEEP_EVERY_MS).unref();
   const doubts = new HttpDoubts();
   const search = new HttpClipSearch();
   const queue = buildClipQueue();
@@ -110,22 +126,24 @@ function buildClips(): ClipService | undefined {
     store: recorded.store,
     search,
     notifications: new HttpNotificationClient(),
+    boards,
   });
   startClipWorker(queue, maker);
-  return new ClipService({
+  const service = new ClipService({
     clips,
-    sessions: new HttpSessions(),
+    sessions,
     doubts,
     users: userClient,
     search,
     payments: new HttpClipPayments(),
     store: recorded.store,
     audio,
-    recordingRetentionMins: Number(process.env.RECORDING_RETENTION_MINS ?? 15),
+    recordingRetentionMins,
     enqueue: async (clipId) => {
       await queue.add({ clipId }, CLIP_JOB_OPTIONS);
     },
   });
+  return { clips: service, boards: new BoardService({ boards, sessions }) };
 }
 
 runMigrations(dbPool)
@@ -136,7 +154,7 @@ runMigrations(dbPool)
       process.env.INTERNAL_SERVICE_TOKEN,
       deliveryQueue,
       new HttpAuditLogClient(),
-      { clips: buildClips() },
+      buildClips(),
     );
 
     // worker runs in-process alongside the Fastify server (documented in README) -- keeps

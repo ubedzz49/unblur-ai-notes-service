@@ -7,6 +7,8 @@ import { AuditLogClient, FakeAuditLogClient } from "./admin/audit-log-client.js"
 import { logger } from "./logger.js";
 import { ClipService } from "./clips/service.js";
 import { registerClipRoutes } from "./clips/routes.js";
+import { BoardService } from "./boards/service.js";
+import { registerBoardRoutes } from "./boards/routes.js";
 
 // the Summary section of generated notes, for short previews (the parent view)
 export function notesSummary(notesText: string | null): string | null {
@@ -19,6 +21,8 @@ export function notesSummary(notesText: string | null): string | null {
 export interface AiNotesModules {
   // answer clips need the recordings bucket; without it the clip routes are not registered
   clips?: ClipService;
+  // the 1:1 call whiteboard log that clips replay; registered with clips
+  boards?: BoardService;
 }
 
 const VALID_REFERENCE_TYPES: ReferenceType[] = ["booking", "seminar", "gd"];
@@ -171,6 +175,7 @@ export function buildApp(
   });
 
   if (modules.clips) registerClipRoutes(app, modules.clips);
+  if (modules.boards) registerBoardRoutes(app, modules.boards);
 
   app.get("/ai-notes/my", async (request, reply) => {
     const callerUserId = requireUserId(request);

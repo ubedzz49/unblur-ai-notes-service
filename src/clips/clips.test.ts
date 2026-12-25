@@ -11,6 +11,8 @@ import { ClipService } from "./service.js";
 import { ClipMaker, ClipNotReadyError, SessionAudio } from "./maker.js";
 import { SegmentPicker, clampWindow, parseClock } from "./segment.js";
 import { Track } from "./cutter.js";
+import { InMemoryBoardRepository } from "../boards/repository.js";
+import { BoardService } from "../boards/service.js";
 
 const LEARNER = "11111111-1111-1111-1111-111111111111";
 const HELPER = "22222222-2222-2222-2222-222222222222";
@@ -38,6 +40,10 @@ class FakeAudio implements SessionAudio {
   async tracks(bookingId: string) {
     return this.held.get(bookingId) ?? [];
   }
+  startMs = 1_000_000;
+  async startedAtMs(bookingId: string) {
+    return this.held.has(bookingId) ? this.startMs : null;
+  }
   async release(bookingId: string) {
     this.released.push(bookingId);
     this.held.delete(bookingId);
@@ -58,6 +64,7 @@ function setup() {
   const stored = new Map<string, Uint8Array>();
   const enqueued: string[] = [];
   const audio = new FakeAudio();
+  const boards = new InMemoryBoardRepository();
   audio.tracksByRoom.set("room-1", [{ audio: new Uint8Array([1]), offsetSeconds: 0 }]);
   const service = new ClipService({
     clips,
@@ -87,9 +94,13 @@ function setup() {
     store: { write: async (key, bytes) => void stored.set(key, bytes) },
     search,
     notifications,
+    boards,
   });
-  const app = buildApp(new InMemoryDeliveriesRepository(), users, "tok", undefined, new FakeAuditLogClient(), { clips: service });
-  return { app, service, maker, clips, sessions, users, search, payments, enqueued, audio, deliveries, cuts, notifications, llm };
+  const app = buildApp(new InMemoryDeliveriesRepository(), users, "tok", undefined, new FakeAuditLogClient(), {
+    clips: service,
+    boards: new BoardService({ boards, sessions }),
+  });
+  return { app, service, maker, clips, sessions, users, search, payments, enqueued, audio, deliveries, cuts, notifications, llm, boards, stored };
 }
 
 const as = (userId: string) => ({ "x-user-id": userId });
@@ -288,5 +299,46 @@ describe("notes summaries for the parent view", () => {
     const res = await app.inject({ method: "GET", url: `/internal/users/${LEARNER}/notes-summaries`, headers: { "x-internal-service-token": "tok" } });
     expect(res.json()).toEqual([expect.objectContaining({ id: d.id, referenceType: "booking", summary: "Limits" })]);
     expect((await app.inject({ method: "GET", url: `/internal/users/${LEARNER}/notes-summaries` })).statusCode).toBe(401);
+  });
+});
+
+describe("board replay", () => {
+  const arrow = { id: "arrow-1", version: 3, type: "arrow" };
+
+  it("a clip from a session that used the whiteboard carries its board, unlocked like the audio", async () => {
+    const t = setup();
+    // the session starts at 1,000,000 ms; the clip is 00:20 to 02:10, and the arrow is drawn at 00:30
+    await t.boards.append({ roomName: "room-1", bookingId: BOOKING, authorUserId: HELPER, events: [{ atMs: 1_030_000, elements: [arrow] }] });
+    const id = await sharedAndPublished(t);
+    const clip = await t.clips.getById(id);
+    expect(clip?.boardStorageKey).toBe(`clips/${id}.board.json`);
+    expect(JSON.parse(new TextDecoder().decode(t.stored.get(clip!.boardStorageKey!)))).toEqual({ version: 1, initial: [], frames: [{ t: 10, elements: [arrow] }] });
+
+    expect((await t.app.inject({ method: "GET", url: `/clips/${id}`, headers: as(BUYER) })).json().hasBoard).toBe(true);
+    const locked = await t.app.inject({ method: "GET", url: `/clips/${id}/board`, headers: as(BUYER) });
+    expect(locked.statusCode).toBe(403);
+    const own = await t.app.inject({ method: "GET", url: `/clips/${id}/board`, headers: as(LEARNER) });
+    expect(own.statusCode).toBe(200);
+    expect(own.headers["content-type"]).toContain("application/json");
+    expect(own.json().frames).toHaveLength(1);
+  });
+
+  it("a session without whiteboard use is an audio-only clip", async () => {
+    const t = setup();
+    const id = await sharedAndPublished(t);
+    expect((await t.clips.getById(id))?.boardStorageKey).toBeNull();
+    expect((await t.app.inject({ method: "GET", url: `/clips/${id}`, headers: as(LEARNER) })).json().hasBoard).toBe(false);
+    expect((await t.app.inject({ method: "GET", url: `/clips/${id}/board`, headers: as(LEARNER) })).statusCode).toBe(404);
+  });
+
+  it("a board that can't be read never stops the clip being published", async () => {
+    const t = setup();
+    t.boards.eventsForRoom = async () => {
+      throw new Error("db down");
+    };
+    const id = await sharedAndPublished(t);
+    const clip = await t.clips.getById(id);
+    expect(clip?.status).toBe("published");
+    expect(clip?.boardStorageKey).toBeNull();
   });
 });

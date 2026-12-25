@@ -7,6 +7,8 @@ import { ClipRepository } from "./repository.js";
 import { ClipSearch, Doubts } from "./peers.js";
 import { SegmentPicker, lineTimes } from "./segment.js";
 import { ClipCutter, Track } from "./cutter.js";
+import { BoardRepository } from "../boards/repository.js";
+import { buildBoardTimeline } from "../boards/timeline.js";
 
 // The recordings sweep deletes a session's audio 15 minutes after it ends. A clip can take longer
 // than that to make (the queue runs one at a time), so sharing first copies the recordings to a
@@ -19,6 +21,8 @@ export interface SessionAudio {
   hold(roomName: string, bookingId: string): Promise<number>;
   transcript(bookingId: string): Promise<string>;
   tracks(bookingId: string): Promise<Track[]>;
+  // wall-clock time (ms) of the session's time zero, the start of its first recording; null if none
+  startedAtMs(bookingId: string): Promise<number | null>;
   release(bookingId: string): Promise<void>;
 }
 
@@ -53,6 +57,11 @@ export class RecordedSessionAudio implements SessionAudio {
     );
   }
 
+  async startedAtMs(bookingId: string): Promise<number | null> {
+    const recordings = await this.provider.recordingsUnder(heldPrefix(bookingId));
+    return recordings.length === 0 ? null : Math.min(...recordings.map((r) => r.startedAtMs));
+  }
+
   async release(bookingId: string): Promise<void> {
     for (const key of await this.store.list(heldPrefix(bookingId))) await this.store.remove(key);
   }
@@ -68,6 +77,8 @@ export interface ClipMakerDeps {
   store: Pick<WritableAudioStore, "write">;
   search: ClipSearch;
   notifications: NotificationClient;
+  // the call's whiteboard log; without it clips are audio only
+  boards?: Pick<BoardRepository, "eventsForRoom">;
 }
 
 export class ClipNotReadyError extends Error {}
@@ -102,9 +113,10 @@ export class ClipMaker {
       const audio = await this.deps.cutter.cut(tracks, segment.startSeconds, segment.endSeconds);
       const storageKey = `clips/${clip.id}.ogg`;
       await this.deps.store.write(storageKey, audio, "audio/ogg");
+      const boardStorageKey = await this.saveBoard(clip.id, clip.bookingId, clip.providerRoomId, segment.startSeconds, segment.endSeconds);
       await this.deps.search.index(clip.id, `${segment.title}\n${segment.summary}\n${doubt.title}\n${doubt.description ?? ""}`, clip.expertiseLevelIds);
-      await clips.markPublished(clip.id, { ...segment, storageKey });
-      logger.info({ clipId, seconds: segment.endSeconds - segment.startSeconds }, "answer clip published");
+      await clips.markPublished(clip.id, { ...segment, storageKey, boardStorageKey });
+      logger.info({ clipId, seconds: segment.endSeconds - segment.startSeconds, board: !!boardStorageKey }, "answer clip published");
 
       await Promise.allSettled(
         [clip.helperUserId, clip.learnerUserId].map((userId) =>
@@ -126,5 +138,25 @@ export class ClipMaker {
     await this.deps.audio.release(clip.bookingId).catch((err) => {
       logger.error({ clipId, err: String(err).slice(0, 300) }, "could not delete a clip's held recording");
     });
+  }
+
+  // The whiteboard part of the clip, stored next to its audio. A board that can't be built never
+  // costs the clip: it is published audio only.
+  private async saveBoard(clipId: string, bookingId: string, roomName: string, startSeconds: number, endSeconds: number): Promise<string | null> {
+    if (!this.deps.boards) return null;
+    try {
+      const events = await this.deps.boards.eventsForRoom(roomName);
+      if (events.length === 0) return null;
+      const sessionStartMs = await this.deps.audio.startedAtMs(bookingId);
+      if (sessionStartMs === null) return null;
+      const timeline = buildBoardTimeline(events, sessionStartMs, startSeconds, endSeconds);
+      if (!timeline) return null;
+      const key = `clips/${clipId}.board.json`;
+      await this.deps.store.write(key, new TextEncoder().encode(JSON.stringify(timeline)), "application/json");
+      return key;
+    } catch (err) {
+      logger.warn({ clipId, err: String(err).slice(0, 300) }, "answer clip board replay failed, publishing audio only");
+      return null;
+    }
   }
 }
