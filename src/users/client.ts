@@ -10,6 +10,19 @@ export interface UserClient {
   getEnabledUsers(userIds: string[]): Promise<EnabledUser[]>;
   // display names of any users, setting on or off: transcripts label each speaker with one
   getNames(userIds: string[]): Promise<Map<string, string>>;
+  // name plus the consent and age facts an answer clip needs
+  getProfiles(userIds: string[]): Promise<UserProfile[]>;
+}
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  answerClipsEnabled: boolean;
+  ageGroup: string | null;
+}
+
+function toProfile(u: BulkUserResponse): UserProfile {
+  return { id: u.id, name: u.name, answerClipsEnabled: u.answerClipsEnabled === true, ageGroup: u.ageGroup ?? null };
 }
 
 const REQUEST_TIMEOUT_MS = 2000;
@@ -19,6 +32,8 @@ interface BulkUserResponse {
   email: string;
   name: string;
   aiNotesAndTranscriptsEnabled: boolean;
+  answerClipsEnabled?: boolean;
+  ageGroup?: string | null;
 }
 
 export class HttpUserClient implements UserClient {
@@ -38,6 +53,10 @@ export class HttpUserClient implements UserClient {
 
   async getNames(userIds: string[]): Promise<Map<string, string>> {
     return new Map((await this.fetchBulk(userIds)).map((u) => [u.id, u.name]));
+  }
+
+  async getProfiles(userIds: string[]): Promise<UserProfile[]> {
+    return (await this.fetchBulk(userIds)).map(toProfile);
   }
 
   private async fetchBulk(userIds: string[]): Promise<BulkUserResponse[]> {
@@ -84,5 +103,9 @@ export class FakeUserClient implements UserClient {
   async getNames(userIds: string[]): Promise<Map<string, string>> {
     const found = userIds.map((id) => this.users.get(id)).filter((u): u is BulkUserResponse => !!u);
     return new Map(found.map((u) => [u.id, u.name]));
+  }
+
+  async getProfiles(userIds: string[]): Promise<UserProfile[]> {
+    return userIds.map((id) => this.users.get(id)).filter((u): u is BulkUserResponse => !!u).map(toProfile);
   }
 }
