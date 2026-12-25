@@ -10,6 +10,7 @@ export interface SessionInfo {
   resolverUserId: string;
   providerRoomId: string | null;
   status: string;
+  completedAt?: string | null;
 }
 
 export interface DoubtInfo {

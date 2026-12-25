@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { TranscriptProvider, TranscriptSummary } from "./provider.js";
 import { Fallback } from "../fallback/with-fallback.js";
 
@@ -25,9 +25,10 @@ export interface AudioStore {
   read(key: string): Promise<Uint8Array>;
 }
 
-// an AudioStore that can also save files (answer clips are written next to the recordings)
+// an AudioStore that can also save and delete files (answer clips are written next to the recordings)
 export interface WritableAudioStore extends AudioStore {
   write(key: string, bytes: Uint8Array, contentType: string): Promise<void>;
+  remove(key: string): Promise<void>;
 }
 
 export interface SpeechSegment {
@@ -69,7 +70,12 @@ export class RecordedAudioTranscriptProvider implements TranscriptProvider {
   ) {}
 
   async recordings(roomName: string): Promise<StoredAudio[]> {
-    const keys = await this.store.list(`recordings/${roomName}/`);
+    return this.recordingsUnder(`recordings/${roomName}/`);
+  }
+
+  // recordings kept under another prefix keep their file names, so they parse the same way
+  async recordingsUnder(prefix: string): Promise<StoredAudio[]> {
+    const keys = await this.store.list(prefix);
     return keys.map(parseRecordingKey).filter((r): r is StoredAudio => r !== null);
   }
 
@@ -81,6 +87,10 @@ export class RecordedAudioTranscriptProvider implements TranscriptProvider {
   async getTranscriptText(roomName: string): Promise<string> {
     const recordings = await this.recordings(roomName);
     if (recordings.length === 0) throw new Error(`no recordings for room ${roomName}`);
+    return this.transcriptOf(recordings);
+  }
+
+  async transcriptOf(recordings: StoredAudio[]): Promise<string> {
     // guests (an anonymous link) have no account to look up
     const accountIds = [...new Set(recordings.map((r) => r.userId))].filter((id) => UUID.test(id));
     const names = accountIds.length > 0 ? await this.names(accountIds) : new Map<string, string>();
@@ -132,6 +142,10 @@ export class S3AudioStore implements WritableAudioStore {
 
   async write(key: string, bytes: Uint8Array, contentType: string): Promise<void> {
     await this.client.send(new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: bytes, ContentType: contentType }));
+  }
+
+  async remove(key: string): Promise<void> {
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key }));
   }
 
   async read(key: string): Promise<Uint8Array> {
