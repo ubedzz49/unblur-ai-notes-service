@@ -77,7 +77,7 @@ describe("OpenAICompatibleLlmClient", () => {
   });
 
   it("asks for JSON mode only when configured", async () => {
-    const fetchFn = vi.fn().mockResolvedValue(reply('{"cleanedTranscript":"a","notesText":"b"}'));
+    const fetchFn = vi.fn().mockImplementation(async () => reply('{"cleanedTranscript":"a","notesText":"b"}'));
     await client(fetchFn).generateNotes("t");
     expect(JSON.parse(fetchFn.mock.calls[0][1].body).response_format).toBeUndefined();
     await client(fetchFn, { jsonMode: true }).generateNotes("t");
