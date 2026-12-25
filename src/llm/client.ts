@@ -25,9 +25,6 @@ export interface LlmConfig {
   model: string;
   maxTokens: number;
   reasoningEffort?: string;
-  // ask for a JSON-only reply (OpenAI-style response_format); set for the local fallback, whose
-  // smaller model otherwise sometimes adds prose around the JSON
-  jsonMode?: boolean;
 }
 
 export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig {
@@ -60,7 +57,6 @@ export function fallbackLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     apiKey: env.LLM_FALLBACK_API_KEY || "none",
     model,
     maxTokens: Number(env.AI_NOTES_LLM_MAX_TOKENS || DEFAULT_MAX_TOKENS),
-    jsonMode: true,
   };
 }
 
@@ -86,7 +82,6 @@ export class OpenAICompatibleLlmClient implements LlmClient {
         model: this.config.model,
         max_tokens: this.config.maxTokens,
         ...(this.config.reasoningEffort ? { reasoning_effort: this.config.reasoningEffort } : {}),
-        ...(this.config.jsonMode ? { response_format: { type: "json_object" } } : {}),
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
           { role: "user", content: rawTranscript },
