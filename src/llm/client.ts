@@ -72,6 +72,19 @@ export class OpenAICompatibleLlmClient implements LlmClient {
   ) {}
 
   async generateNotes(rawTranscript: string): Promise<GeneratedNotes> {
+    // smaller models now and then return JSON that is broken beyond repair; asking again
+    // usually gives a clean answer, so a bad reply is retried before the delivery fails
+    for (let attempt = 1; ; attempt++) {
+      const content = await this.complete(rawTranscript);
+      try {
+        return notesFromContent(content, rawTranscript);
+      } catch (err) {
+        if (!(err instanceof SyntaxError) || attempt >= PARSE_ATTEMPTS) throw err;
+      }
+    }
+  }
+
+  private async complete(rawTranscript: string): Promise<string> {
     const res = await this.fetchFn(this.config.url, {
       method: "POST",
       headers: {
@@ -104,17 +117,55 @@ export class OpenAICompatibleLlmClient implements LlmClient {
       const hint = choice?.finish_reason === "length" ? " (hit the token limit, raise AI_NOTES_LLM_MAX_TOKENS)" : "";
       throw new Error(`llm response had no message content${hint}`);
     }
-
-    // the prompt asks for JSON-only, but models sometimes wrap it in a code fence anyway --
-    // strip that before parsing rather than failing the whole delivery on a formatting quirk
-    const jsonText = content.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
-    const parsed = JSON.parse(jsonText) as { cleanedTranscript?: unknown; notesText?: unknown };
-    const notesText = asText(parsed.notesText, "\n\n");
-    if (notesText === null) throw new Error("llm response JSON is missing cleanedTranscript or notesText");
-    // the cleaned transcript is a nicety; without one, the raw transcript is still correct
-    const cleanedTranscript = asText(parsed.cleanedTranscript, "\n") ?? rawTranscript;
-    return { cleanedTranscript, notesText };
+    return content;
   }
+}
+
+const PARSE_ATTEMPTS = 3;
+
+export function notesFromContent(content: string, rawTranscript: string): GeneratedNotes {
+  const parsed = parseLenientJson(content) as { cleanedTranscript?: unknown; notesText?: unknown };
+  const notesText = asText(parsed?.notesText, "\n\n");
+  if (notesText === null) throw new Error("llm response JSON is missing cleanedTranscript or notesText");
+  // the cleaned transcript is a nicety; without one, the raw transcript is still correct
+  const cleanedTranscript = asText(parsed.cleanedTranscript, "\n") ?? rawTranscript;
+  return { cleanedTranscript, notesText };
+}
+
+// The prompt asks for JSON only, but models wrap it in a code fence, add a sentence around it, or
+// put real line breaks inside strings (invalid JSON). Those are repaired here; anything else still
+// throws a SyntaxError so the caller can ask again.
+export function parseLenientJson(content: string): unknown {
+  let text = content.replace(/^\s*```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start >= 0 && end > start) text = text.slice(start, end + 1);
+  try {
+    return JSON.parse(text);
+  } catch {
+    return JSON.parse(escapeControlCharsInStrings(text));
+  }
+}
+
+function escapeControlCharsInStrings(text: string): string {
+  const named: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString && ch === "\\") {
+      out += ch + (text[i + 1] ?? "");
+      i++;
+      continue;
+    }
+    if (ch === '"') inString = !inString;
+    if (inString && ch < " ") {
+      out += named[ch] ?? `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 // Smaller models sometimes return a list of lines, or an object of sections ({"Summary": [...],
