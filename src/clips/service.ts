@@ -81,10 +81,14 @@ export class ClipService {
       // hold the recording now, before the retention sweep can delete it while the clip waits in the queue
       const held = session.providerRoomId ? await this.deps.audio.hold(session.providerRoomId, bookingId) : 0;
       if (held === 0 && this.recordingGone(session.completedAt)) {
-        const mins = this.retentionMins();
-        const gone = `this session's recording has already been deleted. A session can be shared as a clip within ${mins} minutes of ending`;
-        await this.deps.clips.markFailed(clip.id, gone);
-        throw new ClipError(409, gone, "recording_deleted");
+        // built inline so the web's string extractor finds it and it gets translated
+        const gone = new ClipError(
+          409,
+          `this session's recording has already been deleted. A session can be shared as a clip within ${this.retentionMins()} minutes of ending`,
+          "recording_deleted",
+        );
+        await this.deps.clips.markFailed(clip.id, gone.message);
+        throw gone;
       }
       await this.deps.clips.markProcessing(clip.id);
       await this.deps.enqueue(clip.id);
