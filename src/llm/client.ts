@@ -25,6 +25,9 @@ export interface LlmConfig {
   model: string;
   maxTokens: number;
   reasoningEffort?: string;
+  // ask for a JSON-only reply (OpenAI-style response_format); set for the local fallback, whose
+  // smaller model otherwise sometimes adds prose around the JSON
+  jsonMode?: boolean;
 }
 
 export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig {
@@ -57,6 +60,7 @@ export function fallbackLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     apiKey: env.LLM_FALLBACK_API_KEY || "none",
     model,
     maxTokens: Number(env.AI_NOTES_LLM_MAX_TOKENS || DEFAULT_MAX_TOKENS),
+    jsonMode: true,
   };
 }
 
@@ -82,6 +86,7 @@ export class OpenAICompatibleLlmClient implements LlmClient {
         model: this.config.model,
         max_tokens: this.config.maxTokens,
         ...(this.config.reasoningEffort ? { reasoning_effort: this.config.reasoningEffort } : {}),
+        ...(this.config.jsonMode ? { response_format: { type: "json_object" } } : {}),
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
           { role: "user", content: rawTranscript },
@@ -109,20 +114,28 @@ export class OpenAICompatibleLlmClient implements LlmClient {
     // strip that before parsing rather than failing the whole delivery on a formatting quirk
     const jsonText = content.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
     const parsed = JSON.parse(jsonText) as { cleanedTranscript?: unknown; notesText?: unknown };
-    const cleanedTranscript = asText(parsed.cleanedTranscript, "\n");
     const notesText = asText(parsed.notesText, "\n\n");
-    if (cleanedTranscript === null || notesText === null) {
-      throw new Error("llm response JSON is missing cleanedTranscript or notesText");
-    }
+    if (notesText === null) throw new Error("llm response JSON is missing cleanedTranscript or notesText");
+    // the cleaned transcript is a nicety; without one, the raw transcript is still correct
+    const cleanedTranscript = asText(parsed.cleanedTranscript, "\n") ?? rawTranscript;
     return { cleanedTranscript, notesText };
   }
 }
 
-// Smaller models sometimes return a list of lines or sections instead of one string; joining
-// them keeps the notes instead of failing the delivery.
+// Smaller models sometimes return a list of lines, or an object of sections ({"Summary": [...],
+// "Key Points": [...]}), instead of one string. Rendering those as text keeps the notes instead of
+// failing the delivery.
 function asText(value: unknown, joiner: string): string | null {
   if (typeof value === "string") return value;
   if (Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "string")) return value.join(joiner);
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const sections = Object.entries(value as Record<string, unknown>).map(([heading, body]) => {
+      if (typeof body === "string") return `${heading}:\n${body}`;
+      if (Array.isArray(body)) return `${heading}:\n${body.map((b) => `- ${String(b)}`).join("\n")}`;
+      return null;
+    });
+    return sections.every((x) => x !== null) && sections.length > 0 ? sections.join("\n\n") : null;
+  }
   return null;
 }
 
