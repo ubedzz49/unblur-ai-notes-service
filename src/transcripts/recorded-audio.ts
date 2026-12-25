@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { TranscriptProvider, TranscriptSummary } from "./provider.js";
+import { Fallback } from "../fallback/with-fallback.js";
 
 // Transcripts for self-hosted LiveKit calls. LiveKit's Egress service records each person's
 // audio to its own file in the recordings bucket (see meeting-service's recordingPath):
@@ -188,6 +189,52 @@ export class CloudflareWhisper implements SpeechToText {
       return result.segments.map((s) => ({ start: Number(s.start ?? 0), text: String(s.text ?? "") }));
     }
     return result.text ? [{ start: 0, text: result.text }] : [];
+  }
+}
+
+// Any server with the OpenAI-style POST /audio/transcriptions (multipart "file"), such as
+// whisper.cpp's whisper-server run with --inference-path /v1/audio/transcriptions --convert.
+// Used as the fallback when Cloudflare's daily allowance runs out.
+export class OpenAICompatibleWhisper implements SpeechToText {
+  constructor(
+    private readonly url: string,
+    private readonly fetchFn: typeof fetch = fetch,
+    private readonly split: (audio: Uint8Array) => Promise<Uint8Array[]> = splitAudio,
+  ) {}
+
+  async transcribe(audio: Uint8Array): Promise<SpeechSegment[]> {
+    const chunks = audio.byteLength > SPLIT_ABOVE_BYTES ? await this.split(audio) : [audio];
+    const segments: SpeechSegment[] = [];
+    for (const [i, chunk] of chunks.entries()) {
+      for (const s of await this.transcribeChunk(chunk)) segments.push({ start: s.start + i * CHUNK_SECONDS, text: s.text });
+    }
+    return segments;
+  }
+
+  private async transcribeChunk(audio: Uint8Array): Promise<SpeechSegment[]> {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(audio)], { type: "audio/ogg" }), "audio.ogg");
+    form.append("response_format", "verbose_json");
+    const res = await this.fetchFn(this.url, { method: "POST", body: form });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`whisper fallback failed: ${res.status} ${body.slice(0, 300)}`);
+    }
+    const json = (await res.json()) as { text?: string; segments?: { start?: number; text?: string }[] };
+    if (json.segments?.length) {
+      return json.segments
+        .map((s) => ({ start: Number(s.start ?? 0), text: String(s.text ?? "").trim() }))
+        .filter((s) => s.text.length > 0);
+    }
+    return json.text?.trim() ? [{ start: 0, text: json.text.trim() }] : [];
+  }
+}
+
+export class FallbackSpeechToText implements SpeechToText {
+  constructor(private readonly chain: Fallback<SpeechToText>) {}
+
+  transcribe(audio: Uint8Array): Promise<SpeechSegment[]> {
+    return this.chain.run((stt) => stt.transcribe(audio));
   }
 }
 

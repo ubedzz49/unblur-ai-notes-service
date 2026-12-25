@@ -87,6 +87,14 @@ describe("OpenAICompatibleLlmClient", () => {
     await expect(client(fetchFn).generateNotes("t")).resolves.toEqual({ cleanedTranscript: "a", notesText: "b" });
   });
 
+  it("joins notes a smaller model returned as a list of sections", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(reply('{"cleanedTranscript":["l1","l2"],"notesText":["Summary: x","Key Points: y"]}'));
+    await expect(client(fetchFn).generateNotes("t")).resolves.toEqual({
+      cleanedTranscript: "l1\nl2",
+      notesText: "Summary: x\n\nKey Points: y",
+    });
+  });
+
   it("explains an empty answer caused by the token limit", async () => {
     const fetchFn = vi.fn().mockResolvedValue(reply("", "length"));
     await expect(client(fetchFn).generateNotes("t")).rejects.toThrow("hit the token limit");
