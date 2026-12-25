@@ -5,6 +5,7 @@ import {
   DEFAULT_MODEL,
   OpenAICompatibleLlmClient,
   llmConfigFromEnv,
+  parseLenientJson,
 } from "./client.js";
 
 const config = {
@@ -120,13 +121,48 @@ describe("OpenAICompatibleLlmClient", () => {
     });
   });
 
-  it("rejects an answer that is not JSON at all", async () => {
-    const fetchFn = vi.fn().mockResolvedValue(reply("Here are your notes: ..."));
-    await expect(client(fetchFn).generateNotes("t")).rejects.toThrow();
+  it("asks three times, then rejects an answer that is not JSON at all", async () => {
+    const fetchFn = vi.fn().mockImplementation(async () => reply("Here are your notes: ..."));
+    await expect(client(fetchFn).generateNotes("t")).rejects.toThrow(SyntaxError);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks again when an answer is broken JSON and uses the next good one", async () => {
+    const answers = ['{"notesText": "a" "b"}', JSON.stringify({ cleanedTranscript: "c", notesText: "n" })];
+    const fetchFn = vi.fn().mockImplementation(async () => reply(answers.shift() ?? null));
+    await expect(client(fetchFn).generateNotes("t")).resolves.toEqual({ cleanedTranscript: "c", notesText: "n" });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a provider error", async () => {
+    const fetchFn = vi.fn().mockImplementation(async () => new Response("down", { status: 500 }));
+    await expect(client(fetchFn).generateNotes("t")).rejects.toThrow("500");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it("surfaces the provider's status on a failed call", async () => {
     const fetchFn = vi.fn().mockResolvedValue(new Response("quota exceeded", { status: 429 }));
     await expect(client(fetchFn).generateNotes("t")).rejects.toThrow("429");
+  });
+});
+
+describe("parseLenientJson", () => {
+  it("escapes real line breaks and tabs inside strings", () => {
+    expect(parseLenientJson('{"notesText": "Summary:\n- one\tdone", "x": "a\\"b"}')).toEqual({
+      notesText: "Summary:\n- one\tdone",
+      x: 'a"b',
+    });
+  });
+
+  it("keeps line breaks between properties as they are", () => {
+    expect(parseLenientJson('{\n  "a": "1",\n  "b": "2"\n}')).toEqual({ a: "1", b: "2" });
+  });
+
+  it("drops text and fences around the object", () => {
+    expect(parseLenientJson('Sure! ```json\n{"a": 1}\n``` Hope this helps')).toEqual({ a: 1 });
+  });
+
+  it("still throws on JSON it cannot repair", () => {
+    expect(() => parseLenientJson('{"a": "1" "b": 2}')).toThrow(SyntaxError);
   });
 });
