@@ -45,7 +45,6 @@ export interface ClipServiceDeps {
   now?: () => number;
 }
 
-const RECORDING_GONE = "this session's recording has already been deleted. A session can be shared as a clip within 15 minutes of ending";
 
 const roleOf = (clip: Clip, userId: string) =>
   clip.helperUserId === userId ? "helper" : clip.learnerUserId === userId ? "learner" : null;
@@ -82,8 +81,10 @@ export class ClipService {
       // hold the recording now, before the retention sweep can delete it while the clip waits in the queue
       const held = session.providerRoomId ? await this.deps.audio.hold(session.providerRoomId, bookingId) : 0;
       if (held === 0 && this.recordingGone(session.completedAt)) {
-        await this.deps.clips.markFailed(clip.id, RECORDING_GONE);
-        throw new ClipError(409, RECORDING_GONE, "recording_deleted");
+        const mins = this.retentionMins();
+        const gone = `this session's recording has already been deleted. A session can be shared as a clip within ${mins} minutes of ending`;
+        await this.deps.clips.markFailed(clip.id, gone);
+        throw new ClipError(409, gone, "recording_deleted");
       }
       await this.deps.clips.markProcessing(clip.id);
       await this.deps.enqueue(clip.id);
@@ -91,10 +92,14 @@ export class ClipService {
     return this.view((await this.deps.clips.getById(clip.id))!, callerId);
   }
 
+  private retentionMins(): number {
+    return this.deps.recordingRetentionMins ?? 15;
+  }
+
   // nothing held and the session ended longer ago than recordings are kept: it will never arrive
   private recordingGone(completedAt: string | null | undefined): boolean {
     if (!completedAt) return false;
-    const retentionMs = (this.deps.recordingRetentionMins ?? 15) * 60_000;
+    const retentionMs = this.retentionMins() * 60_000;
     return (this.deps.now ?? Date.now)() - Date.parse(completedAt) > retentionMs;
   }
 
