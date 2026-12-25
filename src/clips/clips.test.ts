@@ -20,15 +20,27 @@ const DOUBT = "55555555-5555-5555-5555-555555555555";
 const LEVEL = "66666666-6666-6666-6666-666666666666";
 const TRANSCRIPT = ["[00:05] Ravi: hi", "[00:20] Asha: why does this improper integral diverge", "[00:40] Ravi: compare it with one over x", "[02:10] Asha: thanks"].join("\n");
 
+// recordings under each room (what the retention sweep deletes) and the copies held per booking
 class FakeAudio implements SessionAudio {
   tracksByRoom = new Map<string, Track[]>();
+  held = new Map<string, Track[]>();
+  released: string[] = [];
   transcribed = 0;
+  async hold(room: string, bookingId: string) {
+    const recordings = this.tracksByRoom.get(room) ?? [];
+    if (recordings.length > 0 && !this.held.has(bookingId)) this.held.set(bookingId, recordings);
+    return this.held.get(bookingId)?.length ?? 0;
+  }
   async transcript() {
     this.transcribed++;
     return TRANSCRIPT;
   }
-  async tracks(room: string) {
-    return this.tracksByRoom.get(room) ?? [];
+  async tracks(bookingId: string) {
+    return this.held.get(bookingId) ?? [];
+  }
+  async release(bookingId: string) {
+    this.released.push(bookingId);
+    this.held.delete(bookingId);
   }
 }
 
@@ -45,6 +57,8 @@ function setup() {
   const payments = new FakeClipPayments();
   const stored = new Map<string, Uint8Array>();
   const enqueued: string[] = [];
+  const audio = new FakeAudio();
+  audio.tracksByRoom.set("room-1", [{ audio: new Uint8Array([1]), offsetSeconds: 0 }]);
   const service = new ClipService({
     clips,
     sessions,
@@ -53,6 +67,7 @@ function setup() {
     search,
     payments,
     store: { read: async (key) => stored.get(key)! },
+    audio,
     enqueue: async (id) => {
       enqueued.push(id);
     },
@@ -60,8 +75,6 @@ function setup() {
   const deliveries = new InMemoryDeliveriesRepository();
   const llm = new FakeLlmClient();
   llm.chatReply = JSON.stringify({ start: "00:20", end: "02:10", title: "Comparing with 1/x", summary: "Compare with 1/x. It diverges too." });
-  const audio = new FakeAudio();
-  audio.tracksByRoom.set("room-1", [{ audio: new Uint8Array([1]), offsetSeconds: 0 }]);
   const notifications = new FakeNotificationClient();
   const cuts: { start: number; end: number }[] = [];
   const maker = new ClipMaker({
@@ -155,6 +168,45 @@ describe("making a clip", () => {
     await expect(t.maker.make(id, false)).rejects.toBeInstanceOf(ClipNotReadyError);
     await t.maker.make(id, true);
     expect(await t.clips.getById(id)).toMatchObject({ status: "failed", failureReason: "the session has no recording" });
+  });
+
+  it("holds the recording when shared, so the retention sweep can't take it before the clip is made", async () => {
+    const t = setup();
+    const id = (await t.app.inject({ method: "POST", url: "/clips", headers: as(LEARNER), payload: { bookingId: BOOKING } })).json().id;
+    expect(t.audio.held.has(BOOKING)).toBe(true);
+    t.audio.tracksByRoom.clear(); // the sweep deletes the room's recordings while the clip waits
+    await t.maker.make(id, false);
+    expect(await t.clips.getById(id)).toMatchObject({ status: "published" });
+    expect(t.audio.released).toEqual([BOOKING]);
+    expect(t.audio.held.has(BOOKING)).toBe(false);
+  });
+
+  it("deletes the held copy when the clip fails too", async () => {
+    const t = setup();
+    t.llm.chatReply = "not json";
+    const id = (await t.app.inject({ method: "POST", url: "/clips", headers: as(LEARNER), payload: { bookingId: BOOKING } })).json().id;
+    await t.maker.make(id, true);
+    expect((await t.clips.getById(id))?.status).toBe("failed");
+    expect(t.audio.released).toEqual([BOOKING]);
+  });
+
+  it("says straight away when the session ended too long ago and its recording is gone", async () => {
+    const t = setup();
+    t.audio.tracksByRoom.clear();
+    t.sessions.sessions.get(BOOKING)!.completedAt = new Date(Date.now() - 60 * 60_000).toISOString();
+    const res = await t.app.inject({ method: "POST", url: "/clips", headers: as(LEARNER), payload: { bookingId: BOOKING } });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe("recording_deleted");
+    expect(t.enqueued).toEqual([]);
+  });
+
+  it("still waits for a recording when the session only just ended", async () => {
+    const t = setup();
+    t.audio.tracksByRoom.clear();
+    t.sessions.sessions.get(BOOKING)!.completedAt = new Date(Date.now() - 60_000).toISOString();
+    const res = await t.app.inject({ method: "POST", url: "/clips", headers: as(LEARNER), payload: { bookingId: BOOKING } });
+    expect(res.statusCode).toBe(202);
+    expect(t.enqueued).toHaveLength(1);
   });
 
   it("marks the clip failed when the model never gives a usable answer", async () => {
