@@ -5,6 +5,21 @@ import { UserClient, FakeUserClient } from "./users/client.js";
 import { DELIVERY_JOB_OPTIONS, DeliveryJobData } from "./queue/delivery-queue.js";
 import { AuditLogClient, FakeAuditLogClient } from "./admin/audit-log-client.js";
 import { logger } from "./logger.js";
+import { ClipService } from "./clips/service.js";
+import { registerClipRoutes } from "./clips/routes.js";
+
+// the Summary section of generated notes, for short previews (the parent view)
+export function notesSummary(notesText: string | null): string | null {
+  if (!notesText) return null;
+  const match = /(?:^|\n)\s*[#*]*\s*Summary\s*[#*:]*\s*\n([\s\S]*?)(?=\n\s*[#*]*\s*[A-Z][A-Za-z/ ]+[#*]*:?\s*\n|$)/i.exec(notesText);
+  const text = (match ? match[1] : notesText).replace(/^\s*[-*•]\s*/gm, "").trim();
+  return text.length > 400 ? `${text.slice(0, 397)}...` : text;
+}
+
+export interface AiNotesModules {
+  // answer clips need the recordings bucket; without it the clip routes are not registered
+  clips?: ClipService;
+}
 
 const VALID_REFERENCE_TYPES: ReferenceType[] = ["booking", "seminar", "gd"];
 const VALID_STATUSES: DeliveryStatus[] = ["pending", "generated", "sent", "failed"];
@@ -26,6 +41,7 @@ export function buildApp(
   internalServiceToken: string | undefined = process.env.INTERNAL_SERVICE_TOKEN,
   deliveryQueue?: Queue.Queue<DeliveryJobData>,
   auditLogClient: AuditLogClient = new FakeAuditLogClient(),
+  modules: AiNotesModules = {},
 ): FastifyInstance {
   const app = Fastify(
     process.env.NODE_ENV === "test"
@@ -145,6 +161,16 @@ export function buildApp(
     request.log.info({ referenceType, referenceId, deliveryCount: deliveryIds.length }, "ai-notes trigger processed");
     return reply.code(202).send({ deliveryIds });
   });
+
+  // a learner's recent notes as short summaries, for a linked parent who was given access
+  // (user-service only calls this when the learner chose to share notes)
+  app.get<{ Params: { id: string }; Querystring: { limit?: string } }>("/internal/users/:id/notes-summaries", async (request) => {
+    const limit = Math.min(Math.max(Number(request.query.limit) || 5, 1), 20);
+    const sent = await deliveriesRepository.listSent(request.params.id, limit);
+    return sent.map((d) => ({ id: d.id, referenceType: d.referenceType, sentAt: d.sentAt, summary: notesSummary(d.notesText) }));
+  });
+
+  if (modules.clips) registerClipRoutes(app, modules.clips);
 
   app.get("/ai-notes/my", async (request, reply) => {
     const callerUserId = requireUserId(request);
