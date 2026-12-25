@@ -12,6 +12,7 @@ describe("fallbackLlmConfigFromEnv", () => {
       url: "http://ollama",
       model: "qwen2.5:3b",
       apiKey: "none",
+      jsonMode: true,
     });
   });
 });

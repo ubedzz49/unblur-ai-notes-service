@@ -76,6 +76,14 @@ describe("OpenAICompatibleLlmClient", () => {
     expect(body.messages[1]).toEqual({ role: "user", content: "raw transcript" });
   });
 
+  it("asks for JSON mode only when configured", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(reply('{"cleanedTranscript":"a","notesText":"b"}'));
+    await client(fetchFn).generateNotes("t");
+    expect(JSON.parse(fetchFn.mock.calls[0][1].body).response_format).toBeUndefined();
+    await client(fetchFn, { jsonMode: true }).generateNotes("t");
+    expect(JSON.parse(fetchFn.mock.calls[1][1].body).response_format).toEqual({ type: "json_object" });
+  });
+
   it("sends reasoning_effort only when configured", async () => {
     const fetchFn = vi.fn().mockResolvedValue(reply('{"cleanedTranscript":"a","notesText":"b"}'));
     await client(fetchFn, { reasoningEffort: "low" }).generateNotes("t");
@@ -100,9 +108,24 @@ describe("OpenAICompatibleLlmClient", () => {
     await expect(client(fetchFn).generateNotes("t")).rejects.toThrow("hit the token limit");
   });
 
-  it("rejects JSON that is missing a required field", async () => {
-    const fetchFn = vi.fn().mockResolvedValue(reply('{"notesText":"only notes"}'));
+  it("rejects JSON without notes", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(reply('{"cleanedTranscript":"only transcript"}'));
     await expect(client(fetchFn).generateNotes("t")).rejects.toThrow("missing cleanedTranscript or notesText");
+  });
+
+  it("keeps the raw transcript when the model leaves out the cleaned one", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(reply('{"notesText":"only notes"}'));
+    await expect(client(fetchFn).generateNotes("raw words")).resolves.toEqual({ cleanedTranscript: "raw words", notesText: "only notes" });
+  });
+
+  it("renders notes a model returned as an object of sections", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(
+      reply('{"cleanedTranscript":"t","notesText":{"Summary":"Dot products","Key Points":["zero means perpendicular","cos 90 is 0"]}}'),
+    );
+    await expect(client(fetchFn).generateNotes("t")).resolves.toEqual({
+      cleanedTranscript: "t",
+      notesText: "Summary:\nDot products\n\nKey Points:\n- zero means perpendicular\n- cos 90 is 0",
+    });
   });
 
   it("rejects an answer that is not JSON at all", async () => {
