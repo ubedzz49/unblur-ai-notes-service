@@ -74,6 +74,24 @@ export class PostgresDeliveriesRepository implements DeliveriesRepository {
     return rows.map(toDelivery);
   }
 
+  async findTranscript(referenceType: ReferenceType, referenceId: string): Promise<string | null> {
+    const { rows } = await this.pool.query<{ transcript_text: string }>(
+      `SELECT transcript_text FROM ai_notes_deliveries
+       WHERE reference_type = $1 AND reference_id = $2 AND transcript_text IS NOT NULL
+       LIMIT 1`,
+      [referenceType, referenceId],
+    );
+    return rows[0]?.transcript_text ?? null;
+  }
+
+  async listSent(userId: string, limit: number): Promise<Delivery[]> {
+    const { rows } = await this.pool.query<DeliveryRow>(
+      `SELECT * FROM ai_notes_deliveries WHERE user_id = $1 AND status = 'sent' ORDER BY created_at DESC LIMIT $2`,
+      [userId, limit],
+    );
+    return rows.map(toDelivery);
+  }
+
   async listAll(status?: DeliveryStatus): Promise<Delivery[]> {
     const { rows } = status
       ? await this.pool.query<DeliveryRow>(

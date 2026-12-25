@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { TranscriptProvider, TranscriptSummary } from "./provider.js";
 import { Fallback } from "../fallback/with-fallback.js";
 
@@ -23,6 +23,11 @@ export interface StoredAudio {
 export interface AudioStore {
   list(prefix: string): Promise<string[]>;
   read(key: string): Promise<Uint8Array>;
+}
+
+// an AudioStore that can also save files (answer clips are written next to the recordings)
+export interface WritableAudioStore extends AudioStore {
+  write(key: string, bytes: Uint8Array, contentType: string): Promise<void>;
 }
 
 export interface SpeechSegment {
@@ -63,7 +68,7 @@ export class RecordedAudioTranscriptProvider implements TranscriptProvider {
     private readonly names: NameLookup,
   ) {}
 
-  private async recordings(roomName: string): Promise<StoredAudio[]> {
+  async recordings(roomName: string): Promise<StoredAudio[]> {
     const keys = await this.store.list(`recordings/${roomName}/`);
     return keys.map(parseRecordingKey).filter((r): r is StoredAudio => r !== null);
   }
@@ -102,7 +107,7 @@ export interface S3AudioStoreConfig {
   endpoint?: string;
 }
 
-export class S3AudioStore implements AudioStore {
+export class S3AudioStore implements WritableAudioStore {
   private readonly client: S3Client;
 
   constructor(private readonly config: S3AudioStoreConfig) {
@@ -123,6 +128,10 @@ export class S3AudioStore implements AudioStore {
       token = page.IsTruncated ? page.NextContinuationToken : undefined;
     } while (token);
     return keys;
+  }
+
+  async write(key: string, bytes: Uint8Array, contentType: string): Promise<void> {
+    await this.client.send(new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: bytes, ContentType: contentType }));
   }
 
   async read(key: string): Promise<Uint8Array> {
