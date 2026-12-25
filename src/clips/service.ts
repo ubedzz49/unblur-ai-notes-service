@@ -25,6 +25,8 @@ export interface ClipView {
   // the caller's part in the session the clip came from, if any
   role: "helper" | "learner" | null;
   unlocked: boolean;
+  // the clip replays the session's whiteboard alongside the audio
+  hasBoard: boolean;
   unlockCount?: number;
   failureReason?: string | null;
   createdAt: string;
@@ -168,6 +170,14 @@ export class ClipService {
     return this.deps.store.read(clip.storageKey);
   }
 
+  // the board replay, with the same access rule as the audio
+  async board(callerId: string, clipId: string): Promise<Uint8Array> {
+    const clip = await this.deps.clips.getById(clipId);
+    if (!clip || !clip.boardStorageKey || (clip.status !== "published" && !roleOf(clip, callerId))) throw new ClipError(404, "clip not found");
+    if (!(await this.hasAccess(clip, callerId))) throw new ClipError(403, "unlock this clip to listen", "locked");
+    return this.deps.store.read(clip.boardStorageKey);
+  }
+
   // either person in the session can take the clip down at any time
   async withdraw(callerId: string, clipId: string): Promise<void> {
     const clip = await this.deps.clips.getById(clipId);
@@ -213,6 +223,7 @@ export class ClipService {
         helperName: names.get(c.helperUserId) ?? null,
         role,
         unlocked: role !== null || paid.has(c.id),
+        hasBoard: !!c.boardStorageKey,
         ...(role ? { failureReason: c.failureReason } : {}),
         createdAt: c.createdAt,
       };

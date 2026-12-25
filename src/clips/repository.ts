@@ -16,6 +16,8 @@ export interface Clip {
   startSeconds: number | null;
   endSeconds: number | null;
   storageKey: string | null;
+  // the board replay, when the whiteboard was used
+  boardStorageKey: string | null;
   priceCents: number;
   failureReason: string | null;
   createdAt: string;
@@ -30,6 +32,7 @@ export interface PublishedClip {
   startSeconds: number;
   endSeconds: number;
   storageKey: string;
+  boardStorageKey?: string | null;
 }
 
 export interface Unlock {
@@ -75,6 +78,7 @@ export class InMemoryClipRepository implements ClipRepository {
       startSeconds: null,
       endSeconds: null,
       storageKey: null,
+      boardStorageKey: null,
       priceCents: 1000,
       failureReason: null,
       createdAt: new Date().toISOString(),
@@ -104,7 +108,7 @@ export class InMemoryClipRepository implements ClipRepository {
   }
 
   async markPublished(id: string, p: PublishedClip) {
-    this.update(id, { ...p, status: "published", failureReason: null, publishedAt: new Date().toISOString() });
+    this.update(id, { ...p, boardStorageKey: p.boardStorageKey ?? null, status: "published", failureReason: null, publishedAt: new Date().toISOString() });
   }
 
   async markFailed(id: string, reason: string) {
@@ -158,6 +162,7 @@ interface ClipRow {
   start_seconds: string | null;
   end_seconds: string | null;
   storage_key: string | null;
+  board_storage_key: string | null;
   price_cents: number;
   failure_reason: string | null;
   created_at: Date;
@@ -181,6 +186,7 @@ function toClip(r: ClipRow): Clip {
     startSeconds: num(r.start_seconds),
     endSeconds: num(r.end_seconds),
     storageKey: r.storage_key,
+    boardStorageKey: r.board_storage_key,
     priceCents: r.price_cents,
     failureReason: r.failure_reason,
     createdAt: r.created_at.toISOString(),
@@ -230,9 +236,9 @@ export class PostgresClipRepository implements ClipRepository {
   async markPublished(id: string, p: PublishedClip) {
     await this.pool.query(
       `UPDATE answer_clips SET status = 'published', title = $2, summary = $3, start_seconds = $4, end_seconds = $5,
-         storage_key = $6, failure_reason = NULL, published_at = now()
+         storage_key = $6, board_storage_key = $7, failure_reason = NULL, published_at = now()
        WHERE id = $1 AND status = 'processing'`,
-      [id, p.title, p.summary, p.startSeconds, p.endSeconds, p.storageKey],
+      [id, p.title, p.summary, p.startSeconds, p.endSeconds, p.storageKey, p.boardStorageKey ?? null],
     );
   }
 
