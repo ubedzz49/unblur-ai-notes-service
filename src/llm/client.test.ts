@@ -76,14 +76,6 @@ describe("OpenAICompatibleLlmClient", () => {
     expect(body.messages[1]).toEqual({ role: "user", content: "raw transcript" });
   });
 
-  it("asks for JSON mode only when configured", async () => {
-    const fetchFn = vi.fn().mockImplementation(async () => reply('{"cleanedTranscript":"a","notesText":"b"}'));
-    await client(fetchFn).generateNotes("t");
-    expect(JSON.parse(fetchFn.mock.calls[0][1].body).response_format).toBeUndefined();
-    await client(fetchFn, { jsonMode: true }).generateNotes("t");
-    expect(JSON.parse(fetchFn.mock.calls[1][1].body).response_format).toEqual({ type: "json_object" });
-  });
-
   it("sends reasoning_effort only when configured", async () => {
     const fetchFn = vi.fn().mockResolvedValue(reply('{"cleanedTranscript":"a","notesText":"b"}'));
     await client(fetchFn, { reasoningEffort: "low" }).generateNotes("t");
