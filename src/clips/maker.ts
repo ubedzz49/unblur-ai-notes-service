@@ -1,35 +1,60 @@
 import { DeliveriesRepository } from "../deliveries/repository.js";
 import { NotificationClient } from "../notifications/client.js";
-import { AudioStore, RecordedAudioTranscriptProvider, WritableAudioStore } from "../transcripts/recorded-audio.js";
+import path from "node:path";
+import { RecordedAudioTranscriptProvider, WritableAudioStore } from "../transcripts/recorded-audio.js";
 import { logger } from "../logger.js";
 import { ClipRepository } from "./repository.js";
 import { ClipSearch, Doubts } from "./peers.js";
 import { SegmentPicker, lineTimes } from "./segment.js";
 import { ClipCutter, Track } from "./cutter.js";
 
+// The recordings sweep deletes a session's audio 15 minutes after it ends. A clip can take longer
+// than that to make (the queue runs one at a time), so sharing first copies the recordings to a
+// held prefix the sweep never looks at, and the copy is deleted once the clip is made or fails.
+export const heldPrefix = (bookingId: string) => `clip-sources/${bookingId}/`;
+
 // A session's audio: its transcript (with [mm:ss] Name: lines) and each speaker's track.
 export interface SessionAudio {
-  transcript(roomName: string): Promise<string>;
-  tracks(roomName: string): Promise<Track[]>;
+  // copies the room's recordings into the held prefix; returns how many recordings are held
+  hold(roomName: string, bookingId: string): Promise<number>;
+  transcript(bookingId: string): Promise<string>;
+  tracks(bookingId: string): Promise<Track[]>;
+  release(bookingId: string): Promise<void>;
 }
 
 export class RecordedSessionAudio implements SessionAudio {
   constructor(
     private readonly provider: RecordedAudioTranscriptProvider,
-    private readonly store: AudioStore,
+    private readonly store: WritableAudioStore,
   ) {}
 
-  transcript(roomName: string) {
-    return this.provider.getTranscriptText(roomName);
+  async hold(roomName: string, bookingId: string): Promise<number> {
+    const prefix = heldPrefix(bookingId);
+    const held = new Set((await this.store.list(prefix)).map((key) => path.posix.basename(key)));
+    for (const recording of await this.provider.recordings(roomName)) {
+      const name = path.posix.basename(recording.key);
+      if (held.has(name)) continue;
+      await this.store.write(prefix + name, await this.store.read(recording.key), "audio/ogg");
+      held.add(name);
+    }
+    return held.size;
   }
 
-  async tracks(roomName: string): Promise<Track[]> {
-    const recordings = await this.provider.recordings(roomName);
+  async transcript(bookingId: string) {
+    return this.provider.transcriptOf(await this.provider.recordingsUnder(heldPrefix(bookingId)));
+  }
+
+  async tracks(bookingId: string): Promise<Track[]> {
+    const recordings = await this.provider.recordingsUnder(heldPrefix(bookingId));
     if (recordings.length === 0) return [];
     const start = Math.min(...recordings.map((r) => r.startedAtMs));
     return Promise.all(
       recordings.map(async (r) => ({ audio: await this.store.read(r.key), offsetSeconds: (r.startedAtMs - start) / 1000 })),
     );
+  }
+
+  async release(bookingId: string): Promise<void> {
+    for (const key of await this.store.list(heldPrefix(bookingId))) await this.store.remove(key);
   }
 }
 
@@ -62,15 +87,16 @@ export class ClipMaker {
       const doubt = await this.deps.doubts.get(clip.doubtId);
       if (!doubt) throw new Error("the doubt no longer exists");
 
-      const tracks = await this.deps.audio.tracks(clip.providerRoomId);
-      if (tracks.length === 0) {
+      // the recording lands a little after the room closes, so each try holds whatever is there now
+      if ((await this.deps.audio.hold(clip.providerRoomId, clip.bookingId)) === 0) {
         if (!finalAttempt) throw new ClipNotReadyError("recording not in the bucket yet");
         throw new Error("the session has no recording");
       }
+      const tracks = await this.deps.audio.tracks(clip.bookingId);
 
       // the notes already transcribed this session; reuse that rather than transcribing again
       let transcript = await this.deps.deliveries.findTranscript("booking", clip.bookingId);
-      if (!transcript || lineTimes(transcript).length === 0) transcript = await this.deps.audio.transcript(clip.providerRoomId);
+      if (!transcript || lineTimes(transcript).length === 0) transcript = await this.deps.audio.transcript(clip.bookingId);
 
       const segment = await this.deps.picker.pick(doubt, transcript);
       const audio = await this.deps.cutter.cut(tracks, segment.startSeconds, segment.endSeconds);
@@ -95,5 +121,10 @@ export class ClipMaker {
       logger.warn({ clipId, err: String(err).slice(0, 300) }, "answer clip failed");
       await clips.markFailed(clip.id, String((err as Error).message ?? err));
     }
+    // published or failed, the held copy has done its job; a failed release is retried by nothing,
+    // so log it loudly rather than lose track of audio that should be gone
+    await this.deps.audio.release(clip.bookingId).catch((err) => {
+      logger.error({ clipId, err: String(err).slice(0, 300) }, "could not delete a clip's held recording");
+    });
   }
 }

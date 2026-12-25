@@ -2,6 +2,7 @@ import { AudioStore } from "../transcripts/recorded-audio.js";
 import { UserClient } from "../users/client.js";
 import { Clip, ClipRepository } from "./repository.js";
 import { ClipPayments, ClipSearch, Doubts, Sessions } from "./peers.js";
+import type { SessionAudio } from "./maker.js";
 
 export class ClipError extends Error {
   constructor(
@@ -37,8 +38,14 @@ export interface ClipServiceDeps {
   search: ClipSearch;
   payments: ClipPayments;
   store: Pick<AudioStore, "read">;
+  audio: Pick<SessionAudio, "hold">;
   enqueue: (clipId: string) => Promise<void>;
+  // how long recordings are kept after a session ends (the recording service's retention)
+  recordingRetentionMins?: number;
+  now?: () => number;
 }
+
+const RECORDING_GONE = "this session's recording has already been deleted. A session can be shared as a clip within 15 minutes of ending";
 
 const roleOf = (clip: Clip, userId: string) =>
   clip.helperUserId === userId ? "helper" : clip.learnerUserId === userId ? "learner" : null;
@@ -72,10 +79,23 @@ export class ClipService {
     });
     if (!created && clip.status === "withdrawn") throw new ClipError(409, "this session's clip was withdrawn");
     if (created || clip.status === "failed") {
+      // hold the recording now, before the retention sweep can delete it while the clip waits in the queue
+      const held = session.providerRoomId ? await this.deps.audio.hold(session.providerRoomId, bookingId) : 0;
+      if (held === 0 && this.recordingGone(session.completedAt)) {
+        await this.deps.clips.markFailed(clip.id, RECORDING_GONE);
+        throw new ClipError(409, RECORDING_GONE, "recording_deleted");
+      }
       await this.deps.clips.markProcessing(clip.id);
       await this.deps.enqueue(clip.id);
     }
     return this.view((await this.deps.clips.getById(clip.id))!, callerId);
+  }
+
+  // nothing held and the session ended longer ago than recordings are kept: it will never arrive
+  private recordingGone(completedAt: string | null | undefined): boolean {
+    if (!completedAt) return false;
+    const retentionMs = (this.deps.recordingRetentionMins ?? 15) * 60_000;
+    return (this.deps.now ?? Date.now)() - Date.parse(completedAt) > retentionMs;
   }
 
   // published clips that answer a doubt (or a doubt being written), best match first
