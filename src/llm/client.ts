@@ -7,6 +7,8 @@ export interface GeneratedNotes {
 
 export interface LlmClient {
   generateNotes(rawTranscript: string): Promise<GeneratedNotes>;
+  // one chat completion with a given system prompt; returns the reply text
+  chat(systemPrompt: string, userMessage: string): Promise<string>;
 }
 
 // Any OpenAI-compatible /chat/completions endpoint works (OpenRouter, Cloudflare Workers AI,
@@ -75,7 +77,7 @@ export class OpenAICompatibleLlmClient implements LlmClient {
     // smaller models now and then return JSON that is broken beyond repair; asking again
     // usually gives a clean answer, so a bad reply is retried before the delivery fails
     for (let attempt = 1; ; attempt++) {
-      const content = await this.complete(rawTranscript);
+      const content = await this.chat(SYSTEM_PROMPT, rawTranscript);
       try {
         return notesFromContent(content, rawTranscript);
       } catch (err) {
@@ -84,7 +86,7 @@ export class OpenAICompatibleLlmClient implements LlmClient {
     }
   }
 
-  private async complete(rawTranscript: string): Promise<string> {
+  async chat(systemPrompt: string, userMessage: string): Promise<string> {
     const res = await this.fetchFn(this.config.url, {
       method: "POST",
       headers: {
@@ -96,8 +98,8 @@ export class OpenAICompatibleLlmClient implements LlmClient {
         max_tokens: this.config.maxTokens,
         ...(this.config.reasoningEffort ? { reasoning_effort: this.config.reasoningEffort } : {}),
         messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: rawTranscript },
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userMessage },
         ],
       }),
     });
@@ -191,11 +193,21 @@ export class FallbackLlmClient implements LlmClient {
   generateNotes(rawTranscript: string): Promise<GeneratedNotes> {
     return this.chain.run((client) => client.generateNotes(rawTranscript));
   }
+
+  chat(systemPrompt: string, userMessage: string): Promise<string> {
+    return this.chain.run((client) => client.chat(systemPrompt, userMessage));
+  }
 }
 
 // test-only -- deterministic output, no network call, no real API key needed
 export class FakeLlmClient implements LlmClient {
   calls: string[] = [];
+  chatReply = "{}";
+
+  async chat(_systemPrompt: string, userMessage: string): Promise<string> {
+    this.calls.push(userMessage);
+    return this.chatReply;
+  }
 
   async generateNotes(rawTranscript: string): Promise<GeneratedNotes> {
     this.calls.push(rawTranscript);
@@ -210,6 +222,10 @@ export class FakeLlmClient implements LlmClient {
 // rather than crashing
 export class ThrowingLlmClient implements LlmClient {
   async generateNotes(): Promise<GeneratedNotes> {
+    throw new Error("llm provider unreachable");
+  }
+
+  async chat(): Promise<string> {
     throw new Error("llm provider unreachable");
   }
 }

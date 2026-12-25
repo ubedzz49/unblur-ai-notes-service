@@ -34,6 +34,10 @@ export interface DeliveriesRepository {
   markGenerated(id: string, transcriptText: string, notesText: string): Promise<Delivery | null>;
   markSent(id: string): Promise<Delivery | null>;
   markFailed(id: string): Promise<Delivery | null>;
+  // any participant's transcript of a session, so an answer clip doesn't transcribe it again
+  findTranscript(referenceType: ReferenceType, referenceId: string): Promise<string | null>;
+  // a person's delivered notes, newest first (the parent view, when the learner shares them)
+  listSent(userId: string, limit: number): Promise<Delivery[]>;
 }
 
 // test-only -- avoids CI needing real Postgres
@@ -79,6 +83,17 @@ export class InMemoryDeliveriesRepository implements DeliveriesRepository {
     return Array.from(this.deliveries.values())
       .filter((d) => d.userId === userId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async findTranscript(referenceType: ReferenceType, referenceId: string): Promise<string | null> {
+    for (const d of this.deliveries.values()) {
+      if (d.referenceType === referenceType && d.referenceId === referenceId && d.transcriptText) return d.transcriptText;
+    }
+    return null;
+  }
+
+  async listSent(userId: string, limit: number): Promise<Delivery[]> {
+    return (await this.listByUser(userId)).filter((d) => d.status === "sent").slice(0, limit);
   }
 
   async listAll(status?: DeliveryStatus): Promise<Delivery[]> {
