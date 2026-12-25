@@ -118,6 +118,8 @@ export class ClipService {
   async detail(callerId: string, clipId: string): Promise<ClipView> {
     const clip = await this.deps.clips.getById(clipId);
     if (!clip || (clip.status !== "published" && !roleOf(clip, callerId))) throw new ClipError(404, "clip not found");
+    // a buyer coming back from paying: record the confirmed payment before showing the clip
+    await this.hasAccess(clip, callerId);
     return this.view(clip, callerId);
   }
 
