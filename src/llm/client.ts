@@ -1,3 +1,5 @@
+import { Fallback } from "../fallback/with-fallback.js";
+
 export interface GeneratedNotes {
   cleanedTranscript: string;
   notesText: string;
@@ -39,6 +41,22 @@ export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfi
     model: env.AI_NOTES_LLM_MODEL || DEFAULT_MODEL,
     maxTokens,
     reasoningEffort: env.AI_NOTES_LLM_REASONING_EFFORT || undefined,
+  };
+}
+
+// A second OpenAI-compatible host (e.g. a local Ollama) used when the main one fails, so notes
+// still go out when a free daily quota runs out. Off unless LLM_FALLBACK_API_URL is set.
+export function fallbackLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig | null {
+  const url = env.LLM_FALLBACK_API_URL;
+  if (!url) return null;
+  const model = env.AI_NOTES_LLM_FALLBACK_MODEL;
+  if (!model) throw new Error("AI_NOTES_LLM_FALLBACK_MODEL is not set");
+  return {
+    url,
+    // local servers ignore the key, but the header is still sent
+    apiKey: env.LLM_FALLBACK_API_KEY || "none",
+    model,
+    maxTokens: Number(env.AI_NOTES_LLM_MAX_TOKENS || DEFAULT_MAX_TOKENS),
   };
 }
 
@@ -91,10 +109,36 @@ export class OpenAICompatibleLlmClient implements LlmClient {
     // strip that before parsing rather than failing the whole delivery on a formatting quirk
     const jsonText = content.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
     const parsed = JSON.parse(jsonText) as { cleanedTranscript?: unknown; notesText?: unknown };
-    if (typeof parsed.cleanedTranscript !== "string" || typeof parsed.notesText !== "string") {
-      throw new Error("llm response JSON is missing cleanedTranscript or notesText");
-    }
-    return { cleanedTranscript: parsed.cleanedTranscript, notesText: parsed.notesText };
+    const notesText = asText(parsed.notesText, "\n\n");
+    if (notesText === null) throw new Error("llm response JSON is missing cleanedTranscript or notesText");
+    // the cleaned transcript is a nicety; without one, the raw transcript is still correct
+    const cleanedTranscript = asText(parsed.cleanedTranscript, "\n") ?? rawTranscript;
+    return { cleanedTranscript, notesText };
+  }
+}
+
+// Smaller models sometimes return a list of lines, or an object of sections ({"Summary": [...],
+// "Key Points": [...]}), instead of one string. Rendering those as text keeps the notes instead of
+// failing the delivery.
+function asText(value: unknown, joiner: string): string | null {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "string")) return value.join(joiner);
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const sections = Object.entries(value as Record<string, unknown>).map(([heading, body]) => {
+      if (typeof body === "string") return `${heading}:\n${body}`;
+      if (Array.isArray(body)) return `${heading}:\n${body.map((b) => `- ${String(b)}`).join("\n")}`;
+      return null;
+    });
+    return sections.every((x) => x !== null) && sections.length > 0 ? sections.join("\n\n") : null;
+  }
+  return null;
+}
+
+export class FallbackLlmClient implements LlmClient {
+  constructor(private readonly chain: Fallback<LlmClient>) {}
+
+  generateNotes(rawTranscript: string): Promise<GeneratedNotes> {
+    return this.chain.run((client) => client.generateNotes(rawTranscript));
   }
 }
 

@@ -87,14 +87,37 @@ describe("OpenAICompatibleLlmClient", () => {
     await expect(client(fetchFn).generateNotes("t")).resolves.toEqual({ cleanedTranscript: "a", notesText: "b" });
   });
 
+  it("joins notes a smaller model returned as a list of sections", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(reply('{"cleanedTranscript":["l1","l2"],"notesText":["Summary: x","Key Points: y"]}'));
+    await expect(client(fetchFn).generateNotes("t")).resolves.toEqual({
+      cleanedTranscript: "l1\nl2",
+      notesText: "Summary: x\n\nKey Points: y",
+    });
+  });
+
   it("explains an empty answer caused by the token limit", async () => {
     const fetchFn = vi.fn().mockResolvedValue(reply("", "length"));
     await expect(client(fetchFn).generateNotes("t")).rejects.toThrow("hit the token limit");
   });
 
-  it("rejects JSON that is missing a required field", async () => {
-    const fetchFn = vi.fn().mockResolvedValue(reply('{"notesText":"only notes"}'));
+  it("rejects JSON without notes", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(reply('{"cleanedTranscript":"only transcript"}'));
     await expect(client(fetchFn).generateNotes("t")).rejects.toThrow("missing cleanedTranscript or notesText");
+  });
+
+  it("keeps the raw transcript when the model leaves out the cleaned one", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(reply('{"notesText":"only notes"}'));
+    await expect(client(fetchFn).generateNotes("raw words")).resolves.toEqual({ cleanedTranscript: "raw words", notesText: "only notes" });
+  });
+
+  it("renders notes a model returned as an object of sections", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(
+      reply('{"cleanedTranscript":"t","notesText":{"Summary":"Dot products","Key Points":["zero means perpendicular","cos 90 is 0"]}}'),
+    );
+    await expect(client(fetchFn).generateNotes("t")).resolves.toEqual({
+      cleanedTranscript: "t",
+      notesText: "Summary:\nDot products\n\nKey Points:\n- zero means perpendicular\n- cos 90 is 0",
+    });
   });
 
   it("rejects an answer that is not JSON at all", async () => {
