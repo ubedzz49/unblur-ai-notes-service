@@ -197,6 +197,7 @@ describe("making a clip", () => {
     const res = await t.app.inject({ method: "POST", url: "/clips", headers: as(LEARNER), payload: { bookingId: BOOKING } });
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe("recording_deleted");
+    expect(res.json().error).toContain("within 15 minutes"); // the configured retention, 15 by default
     expect(t.enqueued).toEqual([]);
   });
 
