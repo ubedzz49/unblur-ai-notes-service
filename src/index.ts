@@ -99,11 +99,12 @@ function buildClips(): ClipService | undefined {
   const doubts = new HttpDoubts();
   const search = new HttpClipSearch();
   const queue = buildClipQueue();
+  const audio = new RecordedSessionAudio(recorded.provider, recorded.store);
   const maker = new ClipMaker({
     clips,
     deliveries: deliveriesRepository,
     doubts,
-    audio: new RecordedSessionAudio(recorded.provider, recorded.store),
+    audio,
     picker: new SegmentPicker(llmClient),
     cutter: new FfmpegClipCutter(),
     store: recorded.store,
@@ -119,6 +120,8 @@ function buildClips(): ClipService | undefined {
     search,
     payments: new HttpClipPayments(),
     store: recorded.store,
+    audio,
+    recordingRetentionMins: Number(process.env.RECORDING_RETENTION_MINS ?? 15),
     enqueue: async (clipId) => {
       await queue.add({ clipId }, CLIP_JOB_OPTIONS);
     },
