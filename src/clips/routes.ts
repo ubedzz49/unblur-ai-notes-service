@@ -66,6 +66,16 @@ export function registerClipRoutes(app: FastifyInstance, service: ClipService) {
     }
   });
 
+  app.get<{ Params: { id: string } }>("/clips/:id/board", async (request, reply) => {
+    if (!UUID.test(request.params.id)) return reply.code(404).send({ error: "clip not found" });
+    try {
+      const board = await service.board(caller(request.headers), request.params.id);
+      return reply.header("content-type", "application/json").header("cache-control", "private, max-age=3600").send(Buffer.from(board));
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
   app.delete<{ Params: { id: string } }>("/clips/:id", async (request, reply) => {
     if (!UUID.test(request.params.id)) return reply.code(404).send({ error: "clip not found" });
     try {
